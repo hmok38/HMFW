@@ -96,12 +96,15 @@ namespace HMFW
                 this.LastState = this.CurrentState;
 
                 this.CurrentState = stateTemp;
+                // 首次进入时没有旧状态。之后每个状态回调完成后，再通知监听者。
                 if (this.LastState != null)
                 {
                     await this.LastState.LeaveState();
+                    FW.GEventMgr.Trigger(GameFsmMgr.OnLevelStateInternal, this.LastState.GetType().Name);
                 }
 
                 await this.CurrentState.EnterState(args);
+                FW.GEventMgr.Trigger(GameFsmMgr.OnEnterStateInternal, this.CurrentState.GetType().Name);
                 this.BeStateChanging = false;
             }
             else
@@ -183,6 +186,26 @@ namespace HMFW
     /// </summary>
     public abstract class GameFsmMgrBase : MonoBehaviour
     {
+        /// <summary>
+        /// 旧状态完成 LeaveState 后发送的事件名。参数为离开状态的短类名（string）。
+        /// </summary>
+        public readonly string OnLevelState = OnLevelStateInternal;
+
+        /// <summary>
+        /// 新状态完成 EnterState 后发送的事件名。参数为进入状态的短类名（string）。
+        /// </summary>
+        public readonly string OnEnterState = OnEnterStateInternal;
+
+        /// <summary>
+        /// 状态机发送离开通知时使用的事件名。
+        /// </summary>
+        protected const string OnLevelStateInternal = "OnLevelStateInternal";
+
+        /// <summary>
+        /// 状态机发送进入通知时使用的事件名。
+        /// </summary>
+        protected const string OnEnterStateInternal = "OnLevelStateInternal";
+
         private void Awake()
         {
             DontDestroyOnLoad(this);
