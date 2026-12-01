@@ -204,7 +204,7 @@ namespace HMFW
         /// <summary>
         /// 状态机发送进入通知时使用的事件名。
         /// </summary>
-        protected const string OnEnterStateInternal = "OnLevelStateInternal";
+        protected const string OnEnterStateInternal = "OnEnterStateInternal";
 
         private void Awake()
         {
