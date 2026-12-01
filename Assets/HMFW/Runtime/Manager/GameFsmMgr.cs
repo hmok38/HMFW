@@ -100,7 +100,7 @@ namespace HMFW
                 if (this.LastState != null)
                 {
                     await this.LastState.LeaveState();
-                    FW.GEventMgr.Trigger(GameFsmMgr.OnLevelStateInternal, this.LastState.GetType().Name);
+                    FW.GEventMgr.Trigger(GameFsmMgr.OnLeaveStateInternal, this.LastState.GetType().Name);
                 }
 
                 await this.CurrentState.EnterState(args);
@@ -189,17 +189,17 @@ namespace HMFW
         /// <summary>
         /// 旧状态完成 LeaveState 后发送的事件名。参数为离开状态的短类名（string）。
         /// </summary>
-        public readonly string OnLevelState = OnLevelStateInternal;
+        public readonly string OnLeaveStateEvent = OnLeaveStateInternal;
 
         /// <summary>
         /// 新状态完成 EnterState 后发送的事件名。参数为进入状态的短类名（string）。
         /// </summary>
-        public readonly string OnEnterState = OnEnterStateInternal;
+        public readonly string OnEnterStateEvent = OnEnterStateInternal;
 
         /// <summary>
         /// 状态机发送离开通知时使用的事件名。
         /// </summary>
-        protected const string OnLevelStateInternal = "OnLevelStateInternal";
+        protected const string OnLeaveStateInternal = "OnLeaveStateInternal";
 
         /// <summary>
         /// 状态机发送进入通知时使用的事件名。
