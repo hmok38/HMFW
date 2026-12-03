@@ -1,0 +1,7 @@
+# 项目文本默认使用 LF；Git 自动识别文本和二进制文件。
+# 合并现有文件时保留 LFS、二进制和已登记的来源格式例外。
+* text=auto eol=lf
+
+# Windows 批处理检出到工作区时使用 CRLF，扩展名匹配大小写。
+*.[bB][aA][tT] text eol=crlf
+*.[cC][mM][dD] text eol=crlf
