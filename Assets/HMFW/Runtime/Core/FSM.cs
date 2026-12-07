@@ -31,28 +31,45 @@ namespace HMFW
     }
 
     /// <summary>
-    /// 狀態機,T為宿主類型,狀態類必須繼承 FsmState&lt;T&gt; 將狀態定義在宿主類之内,可以直接訪問宿主類的所有內容
+    /// 在主线程管理宿主的状态。每个状态机独立缓存状态实例，宿主销毁时应调用 FsmOnDestroy。
     /// </summary>
-    /// <typeparam name="T">宿主類</typeparam>
+    /// <typeparam name="T">宿主类型，可以是普通 C# 类。</typeparam>
     public class FSM<T> where T : class
     {
+        private bool _isDestroyed;
+
+        /// <summary>为指定宿主创建状态机。</summary>
         public FSM(T owner)
         {
             this.Owner = owner;
         }
 
+        /// <summary>状态机宿主。销毁时保留到正在执行的状态回调结束，随后清空。</summary>
         public T Owner { get; private set; }
 
         /**状态字典 */
         protected readonly Dictionary<string, FsmState<T>> StateMap =
             new Dictionary<string, FsmState<T>>();
 
+        /// <summary>是否正在创建、退出或进入状态。切换期间暂停更新和行为接口查询。</summary>
         public virtual bool BeStateChanging { get; protected set; }
+
+        /// <summary>成功进入且尚未开始退出的状态。退出或进入失败后为空。</summary>
         public virtual FsmState<T> CurrentState { get; protected set; }
+
+        /// <summary>最近一次成功退出的状态。尚未成功退出过状态或销毁清理完成时为空。</summary>
         public virtual FsmState<T> LastState { get; protected set; }
 
+        private FsmState<T> ReadyState => _isDestroyed || BeStateChanging ? null : CurrentState;
+
+        /// <summary>按短类名注册状态。销毁后返回 null。</summary>
         public virtual FsmState<T> RegState(string type)
         {
+            if (_isDestroyed)
+            {
+                return null;
+            }
+
             if (string.IsNullOrEmpty(type))
             {
                 Debug.Log($"FSM({typeof(T).Namespace}) RegState 不允许空类型");
@@ -63,29 +80,40 @@ namespace HMFW
             return stateType == null ? null : RegState(stateType);
         }
 
-        /// <summary>直接按类型注册状态，复用已有实例，不读取状态清单。</summary>
+        /// <summary>直接按类型注册状态，复用已有实例，不读取状态清单。销毁后返回 null。</summary>
         public virtual FsmState<T> RegState(Type type)
         {
             return GetStateInstance(type);
         }
 
+        /// <summary>注册当前宿主的基础状态。销毁后返回 null。</summary>
         public virtual FsmState<T> RegState()
         {
             return this.RegState(typeof(FsmState<T>));
         }
 
+        /// <summary>按短类名请求切换。重复切换会重新退出和进入，销毁后忽略请求。</summary>
         public virtual void ChangeState(string type, params object[] args)
         {
+            if (_isDestroyed)
+            {
+                return;
+            }
+
             var stateType = GetStateType(type);
-            if (stateType != null) ChangeStateHandle(stateType, args).Forget();
+            if (stateType != null)
+            {
+                ChangeStateHandle(stateType, args).Forget();
+            }
         }
 
-
+        /// <summary>按泛型请求切换。重复切换会重新退出和进入，销毁后忽略请求。</summary>
         public virtual void ChangeState<T2>(params object[] args) where T2 : FsmState<T>
         {
             ChangeStateHandle(typeof(T2), args).Forget();
         }
 
+        /// <summary>按类型请求切换。重复切换会重新退出和进入，销毁后忽略请求。</summary>
         public virtual void ChangeState(Type type, params object[] args)
         {
             ChangeStateHandle(type, args).Forget();
@@ -93,53 +121,95 @@ namespace HMFW
 
         private async UniTaskVoid ChangeStateHandle(Type type, params object[] args)
         {
-            // 等待上一次切换结束。多个等待者恢复时仍需依次检查切换标记。
-            while (BeStateChanging)
+            // 销毁后等待者可以独立结束，无需等业务回调返回。恢复时重新检查切换标记。
+            while (!_isDestroyed && BeStateChanging)
             {
-                await UniTask.WaitUntil(() => !BeStateChanging);
+                await UniTask.WaitUntil(() => _isDestroyed || !BeStateChanging);
+            }
+            if (_isDestroyed)
+            {
+                return;
             }
 
+            var previousState = CurrentState;
+            FsmState<T> lateState = null;
+            var phase = "创建状态";
             BeStateChanging = true;
             try
             {
-                // 实例创建成功后再更新当前状态，保持原有的退出、进入回调顺序。
+                // 创建失败时旧状态仍可运行。构造期间也可能由宿主同步发起销毁。
                 var nextState = GetStateInstance(type);
-                if (nextState == null)
+                if (_isDestroyed || nextState == null)
                 {
                     return;
                 }
 
-                LastState = CurrentState;
-                CurrentState = nextState;
-                if (LastState != null)
+                // 退出可能只完成部分清理。开始退出后即使失败，也不能恢复旧状态的更新。
+                CurrentState = null;
+                if (previousState != null)
                 {
-                    await LastState.LeaveState();
+                    phase = "退出状态";
+                    await previousState.LeaveState();
+                    LastState = previousState;
+                    if (_isDestroyed)
+                    {
+                        return;
+                    }
                 }
 
-                await CurrentState.EnterState(args);
+                phase = "进入状态";
+                await nextState.EnterState(args);
+                if (_isDestroyed)
+                {
+                    // 销毁期间才进入成功的状态只需退出一次，不对外提供。
+                    lateState = nextState;
+                    return;
+                }
+
+                CurrentState = nextState;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"宿主 {typeof(T)} {phase}失败，原状态 {previousState?.GetType()}，目标状态 {type}。", exception);
             }
             finally
             {
-                // 构造函数或状态回调抛出异常时也要允许下一次切换。
                 BeStateChanging = false;
+                if (_isDestroyed)
+                {
+                    // 构造期间销毁时旧状态仍在运行。退出或进入失败时没有需要再次退出的状态。
+                    FinishDestroyAsync(lateState ?? CurrentState).Forget();
+                }
             }
         }
 
+        /// <summary>按短类名取得或创建实例，不代表状态已进入。销毁后返回 null。</summary>
         public virtual FsmState<T> GetStateInstance(string type)
         {
+            if (_isDestroyed)
+            {
+                return null;
+            }
+
             var stateType = GetStateType(type);
             return stateType == null ? null : GetStateInstance(stateType);
         }
 
-        /// <summary>按状态类型获取或创建实例，状态必须属于当前宿主。</summary>
+        /// <summary>取得或创建当前宿主的状态实例，不代表状态已进入。销毁后返回 null。</summary>
         public virtual T2 GetStateInstance<T2>() where T2 : FsmState<T>
         {
             return GetStateInstance(typeof(T2)) as T2;
         }
 
-        /// <summary>直接使用指定的状态类型获取或创建实例，不依赖清单中的其他类型。</summary>
+        /// <summary>直接按类型取得或创建实例，不依赖清单。销毁后返回 null。</summary>
         public virtual FsmState<T> GetStateInstance(Type tp)
         {
+            if (_isDestroyed)
+            {
+                return null;
+            }
+
             // 状态实例只归当前状态机所有，清单重载时继续复用。
             if (tp == null)
             {
@@ -162,16 +232,24 @@ namespace HMFW
             }
 
             state = (FsmState<T>)Activator.CreateInstance(tp);
+            if (_isDestroyed)
+            {
+                return null;
+            }
+
             state.myFsm = this;
             StateMap.Add(tp.Name, state);
             return state;
         }
 
+        /// <summary>检查可执行行为的当前状态是否匹配短类名。切换中或销毁后返回 false。</summary>
         public virtual bool CheckCurrentState(string type)
         {
-            return this.CurrentState != null && (this.CurrentState).GetType().Name.Equals(type);
+            var state = ReadyState;
+            return state != null && state.GetType().Name.Equals(type);
         }
 
+        /// <summary>按状态类型的短类名检查当前状态。切换中或销毁后返回 false。</summary>
         public virtual bool CheckCurrentState<T2>() where T2 : FsmState<T>
         {
             return CheckCurrentState(typeof(T2).Name);
@@ -249,83 +327,112 @@ namespace HMFW
             _stateClassNames = FSM.GetStateNames(reload);
         }
 
+        /// <summary>更新已就绪的当前状态。</summary>
         public virtual void FsmUpdate()
         {
-            if (CurrentState != null && !this.BeStateChanging)
-            {
-                CurrentState.OnUpdate();
-            }
+            ReadyState?.OnUpdate();
         }
 
+        /// <summary>在帧末更新已就绪的当前状态。</summary>
         public virtual void FsmLateUpdate()
         {
-            if (CurrentState != null && !this.BeStateChanging)
-            {
-                CurrentState.OnLateUpdate();
-            }
+            ReadyState?.OnLateUpdate();
         }
 
+        /// <summary>按固定时间步更新已就绪的当前状态。</summary>
         public virtual void FsmFixedUpdate()
         {
-            if (CurrentState != null && !this.BeStateChanging)
-            {
-                CurrentState.OnFixedUpdate();
-            }
+            ReadyState?.OnFixedUpdate();
         }
 
         /// <summary>
-        /// 状态机销毁时调用,用來將当前状态退出操作
+        /// 立即停止更新、接口查询和后续切换。重复调用无效，返回时异步清理可能尚未结束。
+        /// 框架等待已开始的回调自行结束，业务状态负责取消自己的任务并释放部分初始化的资源。
         /// </summary>
         public virtual void FsmOnDestroy()
         {
-            if (CurrentState != null)
+            if (_isDestroyed)
             {
-                CurrentState.LeaveState().Forget();
+                return;
+            }
+
+            // 先禁止重入。切换期间由正在执行的流程决定哪个状态需要退出。
+            _isDestroyed = true;
+            if (!BeStateChanging)
+            {
+                FinishDestroyAsync(CurrentState).Forget();
+            }
+        }
+
+        private async UniTask FinishDestroyAsync(FsmState<T> state)
+        {
+            CurrentState = null;
+            try
+            {
+                if (state != null)
+                {
+                    await state.LeaveState();
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                throw new InvalidOperationException($"宿主 {typeof(T)} 销毁时退出状态 {state?.GetType()} 失败。", exception);
+            }
+            finally
+            {
+                // 退出回调仍可通过 myFsm 访问宿主。回调结束后只清理本实例，不影响共享类型缓存。
+                LastState = null;
+                foreach (var entry in StateMap)
+                {
+                    entry.Value.myFsm = null;
+                }
+                StateMap.Clear();
+                Owner = null;
             }
         }
 
         /// <summary>
-        /// 获取当前状态的某个接口(如受击),如果返回null代表这个状态不支持这个接口(如无敌状态不支持受击)
+        /// 获取当前状态支持的行为接口。切换中、已销毁、没有当前状态或不支持该接口时返回 null。
+        /// 调用行为前应重新查询，框架无法撤销外部已保存的接口引用。
         /// </summary>
-        /// <typeparam name="InterfaceT"></typeparam>
-        /// <returns></returns>
         public virtual InterfaceT GetCurrentStateInterface<InterfaceT>() where InterfaceT : class, IFsmInterfaceBase
         {
-            if (this.CurrentState is InterfaceT state)
-            {
-                return state;
-            }
-
-            return null;
+            return ReadyState as InterfaceT;
         }
     }
 
     /// <summary>
-    /// 状态类,T为宿主类类型,将状态类定义在宿主类之類,可以直接訪問宿主類的所有內容
+    /// 宿主的可复用状态。异步回调应在主线程结束，状态定义在宿主类内部时可直接访问宿主的私有成员。
     /// </summary>
     /// <typeparam name="T">宿主类</typeparam>
     public class FsmState<T> where T : class
     {
+        /// <summary>所属状态机。销毁清理完成后解除绑定。</summary>
         public FSM<T> myFsm { get; set; }
 
+        /// <summary>成功返回后状态才可用。失败或取消时应自行清理已申请的资源，框架不会补调退出。</summary>
         public virtual UniTask EnterState(params object[] args)
         {
             return default;
         }
 
+        /// <summary>退出状态并释放本次进入所持有的资源。失败或取消后框架不会恢复更新或自动重试。</summary>
         public virtual UniTask LeaveState()
         {
             return default;
         }
 
+        /// <summary>状态就绪后执行每帧更新。</summary>
         public virtual void OnUpdate()
         {
         }
 
+        /// <summary>状态就绪后执行帧末更新。</summary>
         public virtual void OnLateUpdate()
         {
         }
 
+        /// <summary>状态就绪后执行固定时间步更新。</summary>
         public virtual void OnFixedUpdate()
         {
         }

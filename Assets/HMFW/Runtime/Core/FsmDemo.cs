@@ -54,7 +54,7 @@ public partial class FsmDemo : MonoBehaviour
 
     private void OnDestroy()
     {
-        Fsm.FsmOnDestroy();
+        Fsm?.FsmOnDestroy();
     }
 
     /// <summary>
