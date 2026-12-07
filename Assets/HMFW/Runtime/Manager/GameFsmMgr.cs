@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
 using HMFW.Core;
+using HMFW.Tools;
 using UnityEngine;
 
 namespace HMFW
@@ -30,30 +31,11 @@ namespace HMFW
             return stateType == null ? null : RegState(stateType);
         }
 
+        /// <summary>直接按类型注册状态，复用已有实例，不读取状态清单。</summary>
         public override GameStateBase RegState(Type type)
         {
-            if (type == null)
-            {
-                Debug.Log($"GameFsmManager RegState 不允许空类型");
-                return null;
-            }
-
-
-            if (!EnsureStateTypes()) return null;
-            if (this.StateMap.TryGetValue(type.Name, out var state)) return state;
-
-            var obj = Activator.CreateInstance(type) as GameStateBase;
-            if (obj == null)
-            {
-                Debug.Log($"GameFsmManager RegState {type.Name} 类型未继承于GameStateBase");
-                return null;
-            }
-
-
-            this.StateMap.Add(type.Name, obj);
-            return obj;
+            return GetStateInstance(type);
         }
-
 
         public override GameStateBase RegState<T>()
         {
@@ -79,37 +61,37 @@ namespace HMFW
 
         private async UniTaskVoid ChangeStateHandle(Type type, params object[] args)
         {
-            if (!EnsureStateTypes()) return;
-
-            CheckBeChanging:
-            if (this.BeStateChanging)
+            // 等待上一次切换结束。多个等待者恢复时仍需依次检查切换标记。
+            while (BeStateChanging)
             {
-                await UniTask.WaitUntil(() => !this.BeStateChanging); //等待上一次切换结束后再切换
-                goto CheckBeChanging;
+                await UniTask.WaitUntil(() => !BeStateChanging);
             }
 
-            this.BeStateChanging = true;
-            var stateTemp = this.GetStateInstance(type);
-
-            if (stateTemp != null)
+            BeStateChanging = true;
+            try
             {
-                this.LastState = this.CurrentState;
-
-                this.CurrentState = stateTemp;
-                // 首次进入时没有旧状态。之后每个状态回调完成后，再通知监听者。
-                if (this.LastState != null)
+                // 实例创建成功后再更新当前状态，保持原有的退出、进入回调顺序。
+                var nextState = GetStateInstance(type);
+                if (nextState == null)
                 {
-                    await this.LastState.LeaveState();
-                    FW.GEventMgr.Trigger(GameFsmMgr.OnLeaveStateInternal, this.LastState.GetType().Name);
+                    return;
                 }
 
-                await this.CurrentState.EnterState(args);
-                FW.GEventMgr.Trigger(GameFsmMgr.OnEnterStateInternal, this.CurrentState.GetType().Name);
-                this.BeStateChanging = false;
+                LastState = CurrentState;
+                CurrentState = nextState;
+                if (LastState != null)
+                {
+                    await LastState.LeaveState();
+                    FW.GEventMgr.Trigger(OnLeaveStateInternal, LastState.GetType().Name);
+                }
+
+                await CurrentState.EnterState(args);
+                FW.GEventMgr.Trigger(OnEnterStateInternal, CurrentState.GetType().Name);
             }
-            else
+            finally
             {
-                Debug.LogError("状态切换失败:" + type.Name);
+                // 构造函数或状态回调抛出异常时也要允许下一次切换。
+                BeStateChanging = false;
             }
         }
 
@@ -125,14 +107,33 @@ namespace HMFW
         }
 
 
+        /// <summary>直接使用指定的状态类型获取或创建实例，不依赖清单中的其他类型。</summary>
         public override GameStateBase GetStateInstance(Type tp)
         {
-            if (!EnsureStateTypes()) return null;
-            if (this.StateMap.TryGetValue(tp.Name, out var instance)) return instance;
-            var clasT = Activator.CreateInstance(tp);
-            this.StateMap.Add(tp.Name, clasT as GameStateBase);
+            // 状态实例只归当前状态机所有，清单重载时继续复用。
+            if (tp == null)
+            {
+                Debug.LogError("传入的状态类型为空。");
+                return null;
+            }
+            if (StateMap.TryGetValue(tp.Name, out var state))
+            {
+                if (state.GetType() != tp)
+                {
+                    Debug.LogError($"状态短名重复：{ClassDataUtility.GetTypeName(state.GetType())} 和 {ClassDataUtility.GetTypeName(tp)}。");
+                    return null;
+                }
+                return state;
+            }
 
-            return this.StateMap[tp.Name];
+            if (!ClassDataUtility.CanCreateInstance(tp, typeof(GameStateBase)))
+            {
+                return null;
+            }
+
+            state = (GameStateBase)Activator.CreateInstance(tp);
+            StateMap.Add(tp.Name, state);
+            return state;
         }
 
         public override bool CheckCurrentState(string type)
@@ -145,30 +146,71 @@ namespace HMFW
             return CheckCurrentState(typeof(T).Name);
         }
 
-        private Dictionary<string, Type> _allGameStateTypes;
-        private int _classDataVersion = -1;
-
-        private bool EnsureStateTypes()
-        {
-            if (_classDataVersion != Tools.FrameworkClassData.Version)
-            {
-                UITypeDataInit();
-                _classDataVersion = Tools.FrameworkClassData.Version;
-            }
-            return _allGameStateTypes != null;
-        }
+        internal const string CLASS_DATA_FILE = "HMFWGameStateClassData";
+        protected Dictionary<string, string> StateClassNames;
+        protected readonly Dictionary<string, Type> StateTypes = new Dictionary<string, Type>();
 
         protected virtual Type GetStateType(string typeName)
         {
-            if (!EnsureStateTypes()) return null;
-            if (typeName != null && _allGameStateTypes.TryGetValue(typeName, out var type)) return type;
-            Debug.LogError($"未找到名为 {typeName} 的状态，请检查类名并运行「{Tools.FrameworkClassData.Menu}」。");
-            return null;
+            // 首次按名查询才建索引。目标程序集尚未加载时不缓存失败结果。
+            if (StateClassNames == null)
+            {
+                ReloadClassData();
+            }
+            if (StateClassNames == null || typeName == null)
+            {
+                return null;
+            }
+            if (StateTypes.TryGetValue(typeName, out var type))
+            {
+                return type;
+            }
+            if (!StateClassNames.TryGetValue(typeName, out var name))
+            {
+                Debug.LogError($"未找到游戏状态“{typeName}”，请检查短类名并运行「{ClassDataUtility.Menu}」。");
+                return null;
+            }
+            if (name == null)
+            {
+                Debug.LogError($"游戏状态短名“{typeName}”重复，无法按名称选择状态。");
+                return null;
+            }
+
+            type = ClassDataUtility.ResolveType(name);
+            if (type == null || !type.IsSubclassOf(typeof(GameStateBase)))
+            {
+                Debug.LogError($"无法解析游戏状态“{name}”，请检查程序集是否已加载及状态基类是否正确。");
+                return null;
+            }
+            StateTypes.Add(typeName, type);
+            return type;
         }
 
-        protected virtual void UITypeDataInit()
+        /// <summary>重读游戏状态清单，保留当前状态和已创建的状态实例。</summary>
+        public override void ReloadClassData()
         {
-            _allGameStateTypes = Tools.FrameworkClassData.GetTypes(Tools.FrameworkClassData.GameStates, typeof(GameStateBase));
+#if UNITY_EDITOR
+            if (StateClassNames == null)
+            {
+                FW.EditorClassDataEvents.Track(this, static manager =>
+                {
+                    manager.StateClassNames = null;
+                    manager.StateTypes.Clear();
+                });
+            }
+#endif
+            StateTypes.Clear();
+            StateClassNames = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var name in ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE))
+            {
+                var shortName = ClassDataUtility.GetShortTypeName(name);
+                if (!StateClassNames.TryAdd(shortName, name) && StateClassNames[shortName] != null)
+                {
+                    Debug.LogError($"游戏状态短名“{shortName}”重复：{StateClassNames[shortName]} 和 {name}。");
+                    // 保留冲突标记，避免按清单顺序误选一个状态。其他短名仍可正常查询。
+                    StateClassNames[shortName] = null;
+                }
+            }
         }
 
         protected override void Update()
@@ -221,6 +263,11 @@ namespace HMFW
 
         /**上一个状态 */
         public abstract GameStateBase LastState { get; protected set; }
+
+        /// <summary>在主线程重载当前管理器的游戏状态清单。不使用清单的管理器无需处理。</summary>
+        public virtual void ReloadClassData()
+        {
+        }
 
         /**向状态管理机注册状态 */
         public abstract GameStateBase RegState(string type);

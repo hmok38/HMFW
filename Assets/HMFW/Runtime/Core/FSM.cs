@@ -1,10 +1,35 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using Cysharp.Threading.Tasks;
+using HMFW.Tools;
 using UnityEngine;
 
 namespace HMFW
 {
+    /// <summary>各宿主共享状态名称清单，同一短名可以对应不同宿主的状态。</summary>
+    internal static class FSM
+    {
+        internal const string CLASS_DATA_FILE = "HMFWFsmStateClassData";
+        private static ILookup<string, string> _stateNames;
+
+        internal static ILookup<string, string> GetStateNames(bool reload)
+        {
+            if (reload || _stateNames == null)
+            {
+#if UNITY_EDITOR
+                if (_stateNames == null)
+                {
+                    FW.EditorClassDataEvents.Invalidated += static () => _stateNames = null;
+                }
+#endif
+                _stateNames = ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE)
+                    .ToLookup(ClassDataUtility.GetShortTypeName, StringComparer.Ordinal);
+            }
+            return _stateNames;
+        }
+    }
+
     /// <summary>
     /// 狀態機,T為宿主類型,狀態類必須繼承 FsmState&lt;T&gt; 將狀態定義在宿主類之内,可以直接訪問宿主類的所有內容
     /// </summary>
@@ -38,30 +63,11 @@ namespace HMFW
             return stateType == null ? null : RegState(stateType);
         }
 
+        /// <summary>直接按类型注册状态，复用已有实例，不读取状态清单。</summary>
         public virtual FsmState<T> RegState(Type type)
         {
-            if (type == null)
-            {
-                Debug.Log($"FSM({typeof(T).Namespace}) RegState 不允许空类型");
-                return null;
-            }
-
-
-            if (!EnsureStateTypes()) return null;
-            if (this.StateMap.TryGetValue(type.Name, out var state)) return state;
-
-            var obj = Activator.CreateInstance(type) as FsmState<T>;
-            if (obj == null)
-            {
-                Debug.Log($"FSM({typeof(T).Namespace}) RegState {type.Name} 类型未继承于FsmState");
-                return null;
-            }
-
-
-            this.StateMap.Add(type.Name, obj);
-            return obj;
+            return GetStateInstance(type);
         }
-
 
         public virtual FsmState<T> RegState()
         {
@@ -87,34 +93,35 @@ namespace HMFW
 
         private async UniTaskVoid ChangeStateHandle(Type type, params object[] args)
         {
-            if (!EnsureStateTypes()) return;
-
-            CheckBeChanging:
-            if (this.BeStateChanging)
+            // 等待上一次切换结束。多个等待者恢复时仍需依次检查切换标记。
+            while (BeStateChanging)
             {
-                await UniTask.WaitUntil(() => !this.BeStateChanging); //等待上一次切换结束后再切换
-                goto CheckBeChanging;
+                await UniTask.WaitUntil(() => !BeStateChanging);
             }
 
-            this.BeStateChanging = true;
-            var stateTemp = this.GetStateInstance(type);
-
-            if (stateTemp != null)
+            BeStateChanging = true;
+            try
             {
-                this.LastState = this.CurrentState;
-
-                this.CurrentState = stateTemp;
-                if (this.LastState != null)
+                // 实例创建成功后再更新当前状态，保持原有的退出、进入回调顺序。
+                var nextState = GetStateInstance(type);
+                if (nextState == null)
                 {
-                    await this.LastState.LeaveState();
+                    return;
                 }
 
-                await this.CurrentState.EnterState(args);
-                this.BeStateChanging = false;
+                LastState = CurrentState;
+                CurrentState = nextState;
+                if (LastState != null)
+                {
+                    await LastState.LeaveState();
+                }
+
+                await CurrentState.EnterState(args);
             }
-            else
+            finally
             {
-                Debug.LogError($"FSM({typeof(T).Namespace}) 状态切换失败:" + type.Name);
+                // 构造函数或状态回调抛出异常时也要允许下一次切换。
+                BeStateChanging = false;
             }
         }
 
@@ -124,22 +131,40 @@ namespace HMFW
             return stateType == null ? null : GetStateInstance(stateType);
         }
 
-        public virtual T GetStateInstance<T2>() where T2 : T
+        /// <summary>按状态类型获取或创建实例，状态必须属于当前宿主。</summary>
+        public virtual T2 GetStateInstance<T2>() where T2 : FsmState<T>
         {
-            return GetStateInstance(typeof(T)) as T;
+            return GetStateInstance(typeof(T2)) as T2;
         }
 
-
+        /// <summary>直接使用指定的状态类型获取或创建实例，不依赖清单中的其他类型。</summary>
         public virtual FsmState<T> GetStateInstance(Type tp)
         {
-            if (!EnsureStateTypes()) return null;
-            if (this.StateMap.TryGetValue(tp.Name, out var instance)) return instance;
-            var clasT = Activator.CreateInstance(tp);
-            var clasR = clasT as FsmState<T>;
-            clasR.myFsm = this as FSM<T>;
-            this.StateMap.Add(tp.Name, clasR);
+            // 状态实例只归当前状态机所有，清单重载时继续复用。
+            if (tp == null)
+            {
+                Debug.LogError("传入的状态类型为空。");
+                return null;
+            }
+            if (StateMap.TryGetValue(tp.Name, out var state))
+            {
+                if (state.GetType() != tp)
+                {
+                    Debug.LogError($"状态短名重复：{ClassDataUtility.GetTypeName(state.GetType())} 和 {ClassDataUtility.GetTypeName(tp)}。");
+                    return null;
+                }
+                return state;
+            }
 
-            return this.StateMap[tp.Name];
+            if (!ClassDataUtility.CanCreateInstance(tp, typeof(FsmState<T>)))
+            {
+                return null;
+            }
+
+            state = (FsmState<T>)Activator.CreateInstance(tp);
+            state.myFsm = this;
+            StateMap.Add(tp.Name, state);
+            return state;
         }
 
         public virtual bool CheckCurrentState(string type)
@@ -152,30 +177,76 @@ namespace HMFW
             return CheckCurrentState(typeof(T2).Name);
         }
 
-        private static Dictionary<string, Type> _allGameStateTypes;
-        private static int _classDataVersion = -1;
-
-        private bool EnsureStateTypes()
-        {
-            if (_classDataVersion != Tools.FrameworkClassData.Version)
-            {
-                UITypeDataInit();
-                _classDataVersion = Tools.FrameworkClassData.Version;
-            }
-            return _allGameStateTypes != null;
-        }
+        // 同一宿主共享解析成功的类型，各状态机实例独立保存状态对象。
+        private static ILookup<string, string> _stateClassNames;
+        private static readonly Dictionary<string, Type> _stateTypes = new Dictionary<string, Type>();
 
         protected virtual Type GetStateType(string typeName)
         {
-            if (!EnsureStateTypes()) return null;
-            if (typeName != null && _allGameStateTypes.TryGetValue(typeName, out var type)) return type;
-            Debug.LogError($"未找到名为 {typeName} 的状态，请检查类名并运行「{Tools.FrameworkClassData.Menu}」。");
-            return null;
+            if (_stateClassNames == null)
+            {
+                InitializeFsmClassData();
+            }
+            if (_stateClassNames == null || typeName == null)
+            {
+                return null;
+            }
+            if (_stateTypes.TryGetValue(typeName, out var type))
+            {
+                return type;
+            }
+
+            // 只解析同名候选。通过闭合泛型基类判断宿主，也能匹配间接继承的状态。
+            foreach (var name in _stateClassNames[typeName])
+            {
+                var candidate = ClassDataUtility.ResolveType(name);
+                if (candidate == null || !candidate.IsSubclassOf(typeof(FsmState<T>)))
+                {
+                    continue;
+                }
+                if (type != null)
+                {
+                    Debug.LogError($"宿主 {typeof(T)} 的状态短名“{typeName}”重复：{ClassDataUtility.GetTypeName(type)} 和 {name}。");
+                    return null;
+                }
+                type = candidate;
+            }
+            if (type == null)
+            {
+                Debug.LogError($"未找到宿主 {typeof(T)} 的状态“{typeName}”，请检查短类名、清单及程序集加载情况。");
+                return null;
+            }
+
+            _stateTypes.Add(typeName, type);
+            return type;
         }
 
-        protected virtual void UITypeDataInit()
+        /// <summary>首次按名称查询时复用已读取的 FSM 清单。</summary>
+        protected virtual void InitializeFsmClassData()
         {
-            _allGameStateTypes = Tools.FrameworkClassData.GetTypes(Tools.FrameworkClassData.FsmStates, typeof(FsmState<T>));
+            LoadFsmStates(reload: false);
+        }
+
+        /// <summary>在主线程重读 FSM 清单，清除当前宿主的类型缓存，保留各实例的状态对象。</summary>
+        public virtual void ReloadClassData()
+        {
+            LoadFsmStates(reload: true);
+        }
+
+        private static void LoadFsmStates(bool reload)
+        {
+#if UNITY_EDITOR
+            if (_stateClassNames == null)
+            {
+                FW.EditorClassDataEvents.Invalidated += static () =>
+                {
+                    _stateClassNames = null;
+                    _stateTypes.Clear();
+                };
+            }
+#endif
+            _stateTypes.Clear();
+            _stateClassNames = FSM.GetStateNames(reload);
         }
 
         public virtual void FsmUpdate()

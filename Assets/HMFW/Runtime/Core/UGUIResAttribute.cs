@@ -3,8 +3,9 @@
 namespace HMFW.Core
 {
     /// <summary>
-    /// UGUI需要的特性
+    /// UI 管理器通过反射读取的界面配置。构建时保留派生特性，供各 UI 系统注册别名。
     /// </summary>
+    [UnityEngine.Scripting.RequireDerived]
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]
     public abstract class UIAttribute : Attribute
     {

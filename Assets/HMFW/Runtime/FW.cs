@@ -3,6 +3,36 @@ using UnityEngine;
 
 public class FW
 {
+#if UNITY_EDITOR
+    /// <summary>编辑器重新收集或进入 Play 时通知已加载清单的模块，不触发 FW 的默认管理器创建。</summary>
+    internal static class EditorClassDataEvents
+    {
+        internal static event System.Action Invalidated;
+
+        internal static void Track<T>(T manager, System.Action<T> clear) where T : class
+        {
+            // 弱引用允许已被业务替换的管理器正常回收。清理回调只使用传入的实例。
+            var reference = new System.WeakReference<T>(manager);
+            Invalidated += () =>
+            {
+                if (reference.TryGetTarget(out var target))
+                {
+                    clear(target);
+                }
+            };
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        internal static void Invalidate()
+        {
+            // 本轮只通知一次，管理器下次加载清单时再订阅。
+            var invalidate = Invalidated;
+            Invalidated = null;
+            invalidate?.Invoke();
+        }
+    }
+#endif
+
     private FW() //禁止外部创建
     {
     }

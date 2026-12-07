@@ -16,6 +16,7 @@ namespace HMFW
     /// </summary>
     public class UIMgrFairyGUI : HMFW.UIMgr
     {
+        /// <summary>准备 UGUI 和 FairyGUI 的根节点及分组，类型清单由 UIMgr 在首次查询时读取。</summary>
         public override void Init()
         {
             GameObject rootTeam = null;
@@ -81,14 +82,13 @@ namespace HMFW
             };
             SortFairyGuiGroup();
             Inited = true;
-            LoadUIClassData();
         }
 
         public override UIGroupSetting GetGroupSetting(uint priorityBase)
         {
             if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
 
             var groupId = GetGroupId(priorityBase);
@@ -277,8 +277,9 @@ namespace HMFW
             for (var i = 0; i < showUIInfosCopy.Length; i++)
             {
                 var uiInfo = showUIInfosCopy[i];
-                var attrbute = Attribute.GetCustomAttribute(uiInfo.UIType, typeof(UIAttribute)) as UIAttribute;
-                if (attrbute.UISystem == UISystem.UGUI)
+                var attribute = GetUIAttribute(uiInfo.UIType);
+                if (attribute == null) continue;
+                if (attribute.UISystem == UISystem.UGUI)
                 {
                     if (uiInfo.UIBase != null)
                     {
@@ -286,7 +287,7 @@ namespace HMFW
                         uGuiIndex++;
                     }
                 }
-                else if (attrbute.UISystem == UISystem.FairyGui)
+                else if (attribute.UISystem == UISystem.FairyGui)
                 {
                     if (uiInfo.UIBase != null)
                     {
@@ -308,13 +309,8 @@ namespace HMFW
                 return default;
             }
 
-            UIAttribute uiAttribute = Attribute.GetCustomAttribute(uiInfo.UIType, typeof(UIAttribute)) as UIAttribute;
-
-            if (uiAttribute == null)
-            {
-                Debug.LogError($"CloseUIHandle 中 uiInfo类型: {uiInfo.UIType} 无UIAttribute特性");
-                return default;
-            }
+            var uiAttribute = GetUIAttribute(uiInfo.UIType);
+            if (uiAttribute == null) return default;
 
             switch (uiAttribute.UISystem)
             {

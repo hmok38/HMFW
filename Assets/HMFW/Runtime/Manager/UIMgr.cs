@@ -1,9 +1,10 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Cysharp.Threading.Tasks;
 using HMFW.Core;
+using HMFW.Tools;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
@@ -11,14 +12,20 @@ using Object = UnityEngine.Object;
 
 namespace HMFW
 {
+    /// <summary>按完整类名或别名查找 UI，管理界面实例和显示队列。</summary>
     public class UIMgr : UIMgrBase
     {
         protected const string UIGroupRootName = "UIGroup";
+        /// <summary>根节点、摄像机和分组是否已初始化。</summary>
         protected bool Inited;
+        /// <summary>当前管理器是否已处理过类型清单。热更程序集尚未加载时，注册结果可以为空。</summary>
+        protected bool UIClassDataLoaded;
+
+        // 两个缓存只保存已经成功解析的 UI，供扩展管理器复用。
         protected readonly Dictionary<string, Type> AllUIBaseTypes = new Dictionary<string, Type>();
         protected readonly Dictionary<string, Type> AllUIAliasTypes = new Dictionary<string, Type>();
-        private int _classDataVersion = -1;
-        private bool _hasUIClassData;
+        internal const string CLASS_DATA_FILE = "HMFWUIClassData";
+        private readonly Dictionary<Type, UIAttribute> _uiAttributes = new Dictionary<Type, UIAttribute>();
 
         /// <summary>
         /// 所有排队中,显示的,隐藏的UI,加载中的UI字典
@@ -73,6 +80,7 @@ namespace HMFW
             }
         }
 
+        /// <summary>初始化 UI 运行环境。首次使用时自动调用，不读取类型清单。</summary>
         public override void Init()
         {
             GameObject rootTeam = null;
@@ -123,7 +131,6 @@ namespace HMFW
             };
 
             Inited = true;
-            LoadUIClassData();
         }
 
 
@@ -131,7 +138,7 @@ namespace HMFW
         {
             if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
 
             var groupId = GetGroupId(priorityBase);
@@ -156,8 +163,8 @@ namespace HMFW
             var uiType = this.GetUIDataType(uiNameOrAlias);
             if (uiType == null) return default;
 
-            var attribute =
-                (UIAttribute)Attribute.GetCustomAttribute(uiType, typeof(UIAttribute));
+            var attribute = GetUIAttribute(uiType);
+            if (attribute == null) return default;
 
             if (uiType.FullName != null && !attribute.BeMultiple &&
                 NameToUIMap.TryGetValue(uiType.FullName, out List<UIInfo> uiInfos))
@@ -196,7 +203,7 @@ namespace HMFW
 
             if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
 
             var uiType = uiBase.GetType();
@@ -278,7 +285,7 @@ namespace HMFW
 
             if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
 
             List<UIInfo> needDelUIInfos = new List<UIInfo>();
@@ -314,12 +321,12 @@ namespace HMFW
         {
             if (NeedDebugInfo)
             {
-                Debug.Log($"CloseAllUI excludedUIs:{excludedUIs.Length} with {uiCloseType}");
+                Debug.Log($"CloseAllUI excludedUIs:{excludedUIs?.Length ?? 0} with {uiCloseType}");
             }
 
             if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
 
             List<UIInfo> needDelUIInfos = new List<UIInfo>();
@@ -413,6 +420,9 @@ namespace HMFW
 
         protected virtual async UniTask<UIInfo> OpenUIByUIInfo(UIInfo uiInfo, bool beCheckWait = false)
         {
+            var attribute = GetUIAttribute(uiInfo.UIType);
+            if (attribute == null) return default;
+
             //创建和获取组设置
             var groupSetting = GetGroupSetting(uiInfo.Priority);
 
@@ -480,8 +490,6 @@ namespace HMFW
 
             NameToUIMap[uiInfo.UIName].Add(uiInfo);
             DirtyAllUIInfoSorted = true;
-            var attribute =
-                (UIAttribute)Attribute.GetCustomAttribute(uiInfo.UIType, typeof(UIAttribute));
 
             return await OpenHandleByUISystem(attribute, uiInfo, showedList, groupSetting);
         }
@@ -527,13 +535,8 @@ namespace HMFW
                 return default;
             }
 
-            UIAttribute uiAttribute = Attribute.GetCustomAttribute(uiInfo.UIType, typeof(UIAttribute)) as UIAttribute;
-
-            if (uiAttribute == null)
-            {
-                Debug.LogError($"CloseUIHandle 中 uiInfo类型: {uiInfo.UIType} 无UIAttribute特性");
-                return default;
-            }
+            var uiAttribute = GetUIAttribute(uiInfo.UIType);
+            if (uiAttribute == null) return default;
 
             switch (uiAttribute.UISystem)
             {
@@ -725,48 +728,120 @@ namespace HMFW
 
         protected virtual Type GetUIDataType(string typeName)
         {
-            if (!Inited || _classDataVersion != Tools.FrameworkClassData.Version)
+            if (!Inited)
             {
-                this.UITypeDataInit();
+                Init();
             }
+            LoadUIClassData();
 
-            if (!_hasUIClassData) return null;
-            if (AllUIAliasTypes.TryGetValue(typeName, out var type)) return type;
-            if (AllUIBaseTypes.TryGetValue(typeName, out var dataType)) return dataType;
-            Debug.LogError($"未找到名为 {typeName} 的 UI，请检查类名或别名并运行「{Tools.FrameworkClassData.Menu}」。");
+            // 沿用别名优先的查找顺序。
+            if (typeName != null && (AllUIAliasTypes.TryGetValue(typeName, out var type) ||
+                                     AllUIBaseTypes.TryGetValue(typeName, out type)))
+            {
+                return type;
+            }
+            Debug.LogError($"未找到 UI“{typeName}”，请检查类名或别名。热更程序集加载后请调用 UIMgr.ReloadClassData()。");
             return null;
         }
 
-        protected virtual void UITypeDataInit()
-        {
-            if (!Inited) Init();
-            LoadUIClassData();
-        }
-
+        /// <summary>首次按名称查询时加载类型。业务已提前刷新时直接复用结果。</summary>
         protected void LoadUIClassData()
         {
-            if (_classDataVersion == Tools.FrameworkClassData.Version) return;
-            _classDataVersion = Tools.FrameworkClassData.Version;
-            _hasUIClassData = false;
+            if (!UIClassDataLoaded)
+            {
+                ReloadClassData();
+            }
+        }
+
+        /// <summary>重建 UI 类型和特性缓存，不创建根节点，也不改变已打开的界面和等待队列。</summary>
+        public override void ReloadClassData()
+        {
+#if UNITY_EDITOR
+            if (!UIClassDataLoaded)
+            {
+                FW.EditorClassDataEvents.Track(this, static manager => manager.ClearUIClassData());
+            }
+#endif
+            ClearUIClassData();
+            UITypeDataInit();
+            UIClassDataLoaded = true;
+        }
+
+        /// <summary>
+        /// 注册 UI 完整类名和别名。自定义管理器可重写本方法，首次查询和显式刷新都会调用。
+        /// 调用时 UI 根节点可能尚未创建，缓存清理和加载标记由 ReloadClassData 处理。
+        /// </summary>
+        protected virtual void UITypeDataInit()
+        {
+            foreach (var name in ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE))
+            {
+                var type = ClassDataUtility.ResolveType(name);
+                if (type == null)
+                {
+                    continue;
+                }
+                if (!type.IsSubclassOf(typeof(UIBase)))
+                {
+                    Debug.LogError($"“{name}”没有继承 UIBase，请运行「{ClassDataUtility.Menu}」。");
+                    continue;
+                }
+
+                var attribute = GetUIAttribute(type);
+                if (attribute == null)
+                {
+                    continue;
+                }
+                if (string.IsNullOrWhiteSpace(attribute.UIAlias))
+                {
+                    Debug.LogError($"“{name}”的 UIAlias 为空。");
+                    continue;
+                }
+
+                // 两个名称都有效再注册，避免通过不同入口打开不同的界面。
+                if (AllUIBaseTypes.ContainsKey(type.FullName) || AllUIAliasTypes.ContainsKey(attribute.UIAlias))
+                {
+                    Debug.LogError($"UI 完整类名“{type.FullName}”或别名“{attribute.UIAlias}”重复，已跳过“{name}”。");
+                    continue;
+                }
+                AllUIBaseTypes.Add(type.FullName, type);
+                AllUIAliasTypes.Add(attribute.UIAlias, type);
+            }
+        }
+
+        /// <summary>同一类型在两次重载之间共用一份 UI 特性，扩展管理器也可通过此方法读取。</summary>
+        protected UIAttribute GetUIAttribute(Type type)
+        {
+            if (_uiAttributes.TryGetValue(type, out var attribute))
+            {
+                return attribute;
+            }
+
+            // 通常在注册时读取。自定义管理器直接提供类型时，首次使用也能取得特性。
+            try
+            {
+                attribute = (UIAttribute)Attribute.GetCustomAttribute(type, typeof(UIAttribute));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"读取 {type.FullName} 的 UIAttribute 失败：{e.Message}");
+                return null;
+            }
+            if (attribute == null)
+            {
+                Debug.LogError($"“{type.FullName}”缺少 UIAttribute。");
+                return null;
+            }
+            _uiAttributes.Add(type, attribute);
+            return attribute;
+        }
+
+        /// <summary>清除类型和特性缓存，供自定义刷新逻辑和编辑器重新收集时使用。</summary>
+        protected void ClearUIClassData()
+        {
+            UIClassDataLoaded = false;
+            _uiAttributes.Clear();
             AllUIBaseTypes.Clear();
             AllUIAliasTypes.Clear();
-            var types = Tools.FrameworkClassData.GetTypes(Tools.FrameworkClassData.UI, typeof(UIBase));
-            if (types == null) return;
-
-            foreach (var item in types)
-            {
-                var attribute = (UIAttribute)Attribute.GetCustomAttribute(item.Value, typeof(UIAttribute));
-                if (attribute?.UIAlias == null || AllUIAliasTypes.ContainsKey(attribute.UIAlias))
-                {
-                    AllUIBaseTypes.Clear();
-                    AllUIAliasTypes.Clear();
-                    Debug.LogError($"{item.Key} 的 UIAttribute 或 UIAlias 无效或重复，请运行「{Tools.FrameworkClassData.Menu}」。");
-                    return;
-                }
-                AllUIBaseTypes.Add(item.Key, item.Value);
-                AllUIAliasTypes.Add(attribute.UIAlias, item.Value);
-            }
-            _hasUIClassData = true;
         }
 
         protected virtual void ResetRectTransform(RectTransform rectTransform)
@@ -997,13 +1072,15 @@ namespace HMFW
         public abstract Transform UGUIRoot { get; }
 
         /// <summary>
-        /// 初始化UI,主要是自定义UIRoot对象用的,否则可以不单独调用,
-        /// 如果要自定义UIRoot,那么请在开启任何UI之前调用此Init
+        /// 初始化 UI 运行环境。默认管理器会在首次使用时自动调用，也可以提前调用以准备根节点。
         /// </summary>
-        /// <returns></returns>
         public abstract void Init();
 
-        
+        /// <summary>在主线程重载当前管理器的 UI 类型清单。不使用清单的管理器无需处理。</summary>
+        public virtual void ReloadClassData()
+        {
+        }
+
         /// <summary>
         /// 获取某个ui组的设置文件，如果不存在则创建并保存
         /// </summary>

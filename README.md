@@ -85,19 +85,44 @@ public static class FWExtend
 
 ### 收集框架子类
 
-在首次运行项目前，执行 Unity 编辑器菜单 **HMFW/收集框架子类**。新增、删除或改名 UI 和状态类后，或切换到包含不同程序集的构建目标后，再执行一次。将 `Assets/HMFWGenerated` 连同 Unity 生成的 `.meta` 文件纳入项目版本管理。
+首次使用或从旧版清单升级时，在 Unity 中执行 **HMFW/收集框架子类**。新增、删除、改名或移动类型到其他程序集，以及切换到包含不同程序集的构建目标后，都要重新收集。仅修改 UI 别名时无需重新收集。
 
-| 生成到 `Assets/HMFWGenerated/Resources` 的文件 | 使用方 |
-| --- | --- |
-| `HMFWUIClassData.json` | `FW.UIMgr` 和 FairyGUI 扩展，支持完整类名和 UI 别名。 |
-| `HMFWGameStateClassData.json` | `FW.GameFsmMgr`，按状态短类名查找。 |
-| `HMFWFsmStateClassData.json` | `FSM<T>`，按宿主分组，每个宿主内的状态短类名唯一。 |
+在 [FrameworkClassCollector.Modules.cs](Assets/HMFW/Editor/FrameworkClassCollector.Modules.cs) 的 `_modules` 中，每个模块只需填写基类和清单名。基类需要能从 `HM.HMFW.Editor` 程序集访问。清单名与运行时读取的名称一致，不含目录和扩展名。
 
-每次进入 Unity 编辑器的 Play 模式时，框架会重新收集当前项目的类型，校对三份 JSON。Console 会列出缺少或多余的类名，并提示重新运行 **HMFW/收集框架子类**。
+编辑器收集当前 Player 程序集中的具体子类，跳过抽象类和未封闭的泛型。每份 JSON 都是字符串数组，例如 `["HMFW.Home, HM.HMFWFairyGUIExtension"]`。
 
-构建 Player 前，框架会从磁盘重新读取这三份 JSON。缺少文件、JSON 无效，或类和宿主与清单有出入时，会抛出 `BuildFailedException` 停止打包，并列出对应文件和原因。重新运行 **HMFW/收集框架子类** 后即可再次打包。打包后的 Player 只读取生成的清单。
+| 生成到 `Assets/HMFWGenerated/Resources` 的文件 | 收集的基类 | 运行时处理 |
+| --- | --- | --- |
+| `HMFWUIClassData.json` | `UIBase` | `UIMgr` 读取 `UIAttribute`，按完整类名和别名注册 UI。 |
+| `HMFWGameStateClassData.json` | `GameStateBase` | `GameFsmMgr` 按短类名查找游戏状态。 |
+| `HMFWFsmStateClassData.json` | `FsmState<>` | `FSM<T>` 从同名状态中选择继承 `FsmState<T>` 的类型。不同宿主可使用相同短类名。 |
 
-框架首次使用相应模块时读取并缓存清单。业务直接调用原有的打开 UI 或切换状态接口即可。缺少文件时，Console 会指出文件名并提示运行收集菜单。菜单还会生成 `Assets/HMFWGenerated/link.xml`，供 Unity 构建时保留按名称加载的类型。
+进入 Play 时，编辑器校对清单格式和类型名称，发现差异会在 Console 提示。构建 Player 前会校对磁盘上的清单，缺少文件、格式错误或类型名称不一致时会停止构建。UI 特性、别名和状态宿主由运行时管理器检查。
+
+收集菜单也会生成 `Assets/HMFWGenerated/link.xml`，供 Unity 构建时保留按名称加载的类型。将 `Assets/HMFWGenerated` 连同 Unity 生成的 `.meta` 文件纳入项目版本管理。
+
+### 运行时查找与刷新
+
+直接调用 `FW.UIMgr.OpenUI("Home")` 即可。默认 `UIMgr` 和 `UIMgrFairyGUI` 都会自动初始化。提前调用 `Init()`、访问 `UGUIRoot` 或获取分组只会准备 UI 环境。首次按名称打开、查询或关闭界面时，管理器才读取类型清单。
+
+管理器跳过尚未加载的类型。已加载的 UI 如果缺少 `UIAttribute`、别名为空、完整类名或别名重复，管理器会报错并跳过该条，继续注册其余 UI。每个已注册的 UI 类型只反射读取一次 `UIAttribute`，打开、关闭和排序时复用缓存。
+
+如果在热更程序集加载前已经读取过 UI 清单，加载完成后在主线程调用 `FW.UIMgr.ReloadClassData()`，再打开热更界面。若此前只初始化了 UI 环境，首次查询会自动读取清单。也可以提前刷新类型，刷新不会创建根节点，首次打开界面时会复用已注册的类型。
+
+继承 `UIMgr` 时，按需要重写以下方法。
+
+- `Init()` 负责准备根节点和分组。自行创建环境后设置 `Inited = true`，无需调用 `LoadUIClassData()`。
+- `UITypeDataInit()` 负责注册类型和别名。首次加载和显式刷新都会调用它，框架负责清理缓存和设置 `UIClassDataLoaded`。此时根节点可能尚未创建。要保留默认注册逻辑，可调用 `base.UITypeDataInit()`。
+- 完全重写 `ReloadClassData()` 且不调用基类实现时，由扩展自行管理缓存与编辑器失效处理。可用 `ClearUIClassData()` 清理继承的缓存，注册完成后设置 `UIClassDataLoaded = true`，即使当前没有可用类型也无需重复加载。
+
+`GameFsmMgr` 和 `FSM<T>` 的泛型、`Type` 入口直接使用指定类型。按短类名查询时只解析同名候选，并缓存成功结果。目标程序集尚未加载时，本次查询失败，加载完成后可再次调用原接口。框架不会自动重放失败的请求。
+
+需要重读状态清单时，分别调用 `FW.GameFsmMgr.ReloadClassData()` 或 `fsm.ReloadClassData()`。同一宿主类型的 `FSM<T>` 实例共享状态类型缓存。重载保留已创建的状态实例、当前状态、已打开的界面和等待队列。重载只读取现有清单，无法发现清单中没有的新类型。
+
+`UIMgrBase` 和 `GameFsmMgrBase` 分别提供可重写的 `ReloadClassData()`。使用自定义管理器时先将实例赋给对应的 `FW` 属性。不使用清单的管理器可以沿用空实现。
+
+- 旧扩展若重写了状态机的 `UITypeDataInit()`，请将 `GameFsmMgr` 中的重写移到 `ReloadClassData()`，将 `FSM<T>` 中的重写改为 `InitializeFsmClassData()`。调用基类方法时也要同步改名。
+- `FSM<T>.GetStateInstance<T2>()` 的类型参数和返回值已修正为当前宿主的状态类型 `T2`，约束为 `T2 : FsmState<T>`。重写此方法的扩展需要同步修改。
 
 ### UI管理器(UIMgr)模块使用说明
 
