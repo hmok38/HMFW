@@ -76,12 +76,13 @@ namespace HMFW
             }
 
             var previousState = CurrentState;
+            GameStateBase nextState;
             bool waitingForEntry = false;
             var phase = "创建状态";
             BeStateChanging = true;
             try
             {
-                var nextState = GetStateInstance(type);
+                nextState = GetStateInstance(type);
                 if (nextState == null)
                 {
                     return;
@@ -102,8 +103,6 @@ namespace HMFW
                 phase = "进入状态";
                 await nextState.EnterState(args);
                 waitingForEntry = false;
-                phase = "发送进入事件";
-                FW.GEventMgr.Trigger(OnEnterStateInternal, nextState.GetType().Name);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -118,6 +117,17 @@ namespace HMFW
                     CurrentState = null;
                 }
                 BeStateChanging = false;
+            }
+
+            // 本轮切换已结束，进入事件的监听者可以立即发起下一轮切换。
+            try
+            {
+                FW.GEventMgr.Trigger(OnEnterStateInternal, nextState.GetType().Name);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"游戏状态机发送进入事件失败，原状态 {previousState?.GetType()}，目标状态 {type}。", exception);
             }
         }
 
@@ -315,7 +325,8 @@ namespace HMFW
         public readonly string OnLeaveStateEvent = OnLeaveStateInternal;
 
         /// <summary>
-        /// 新状态完成 EnterState 后发送的事件名。参数为进入状态的短类名（string）。
+        /// 新状态成功完成 EnterState 并将 BeStateChanging 设为 false 后发送。参数为刚进入的状态短类名（string）。
+        /// 监听者可以立即发起下一次切换，后续监听者应使用事件参数识别本次进入的状态。
         /// </summary>
         public readonly string OnEnterStateEvent = OnEnterStateInternal;
 
