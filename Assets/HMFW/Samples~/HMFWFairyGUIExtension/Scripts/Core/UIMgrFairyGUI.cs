@@ -65,7 +65,7 @@ namespace HMFW
                 {
                     0, new FairyGuiGroupSetting()
                     {
-                        GroupId = 0, GroupRoot = MyUGUIRoot.Find($"{UIGroupRootName}0"),
+                        GroupId = 0, GroupRoot = MyUGuiRootCanvasTr.Find($"{UIGroupRootName}0"),
                         FguiGroupRootGComponent = group0Gc,
                         FguiGroupRoot = group0Tr
                     }
@@ -74,7 +74,7 @@ namespace HMFW
                     100,
                     new FairyGuiGroupSetting()
                     {
-                        GroupId = 100, GroupRoot = MyUGUIRoot.Find($"{UIGroupRootName}100"),
+                        GroupId = 100, GroupRoot = MyUGuiRootCanvasTr.Find($"{UIGroupRootName}100"),
                         FguiGroupRootGComponent = group100,
                         FguiGroupRoot = group100Tr
                     }
