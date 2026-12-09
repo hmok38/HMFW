@@ -85,9 +85,9 @@ public static class FWExtend
 
 ### 收集框架子类
 
-在 Unity 中打开 **HMFW/收集框架子类** 窗口，点击 **保存并收集**。只使用母包时可以留空热更目录。使用 Addressables（AA）热更时，填写项目相对路径，例如 `Assets/Bundles/FrameworkClasses`，并选择业务已有的远程热更分组。发布后需要持续更新的清单适合放在 **Can Change Post Release** 分组。
+在 Unity 中打开 **HMFW/收集框架子类** 窗口，点击 **保存并收集**。只使用母包时留空热更目录。需要热更副本时，填写项目内的相对目录，例如 `Assets/Bundles/FrameworkClasses` 或 `HotUpdate/FrameworkClasses`。热更目录不能位于 `Resources` 下。
 
-窗口会生成母包清单，并把内容相同的 JSON 写入热更目录，加入选定的 AA 分组。如果目录已经属于该分组，沿用已有的资源地址。项目设置保存在 `ProjectSettings/HMFWClassCollector.asset`。将配置、`Assets/HMFWGenerated`、热更目录及其 `.meta`、有改动的 AA 分组资产一并提交 Git，团队成员和打包机即可复用。以后更换或清空目录时，请检查旧目录的副本和 AA 条目，避免把过期清单继续打进资源包。
+所有模块收集、校验成功后，窗口才写入母包清单，并将相同的 JSON 写入已配置的热更目录。热更副本由业务使用自己的资源工具打包。目录设置保存在 `ProjectSettings/HMFWClassCollector.asset`。将设置和生成的文件提交 Git，`Assets` 下对应的 `.meta` 也一并提交。更换或清空热更目录时，请检查旧目录中的副本，避免继续打包过期清单。
 
 在 [FrameworkClassCollector.Modules.cs](Assets/HMFW/Editor/FrameworkClassCollector.Modules.cs) 的 `_modules` 中，每个模块只需填写基类和清单名。基类需要能从 `HM.HMFW.Editor` 程序集访问。清单名与运行时读取的名称一致，不含目录和扩展名。
 
@@ -96,16 +96,18 @@ public static class FWExtend
 | 生成到 `Assets/HMFWGenerated/Resources` 的文件 | 收集的基类 | 运行时处理 |
 | --- | --- | --- |
 | `HMFWUIClassData.json` | `UIBase` | `UIMgr` 读取 `UIAttribute`，按完整类名和别名注册 UI。 |
-| `HMFWGameStateClassData.json` | `GameStateBase` | `GameFsmMgr` 按短类名查找游戏状态。 |
-| `HMFWFsmStateClassData.json` | `FsmState<>` | `FSM<T>` 从同名状态中选择继承 `FsmState<T>` 的类型。不同宿主可使用相同短类名。 |
+| `HMFWGameStateClassData.json` | `GameStateBase` | `GameFsmMgr` 按短类名查找游戏状态。具体游戏状态的短名必须唯一，即使位于不同命名空间或程序集。 |
+| `HMFWFsmStateClassData.json` | `FsmState<>` | `FSM<T>` 按宿主类型和状态短类名查找状态。`ActorEntity` 和 `ArmyEntity` 可以各有一个 `IdleState`。同一宿主下的状态短名必须唯一，即使状态定义在不同的 DLL 中。 |
 
-构建 Player 前，HMFW 重新生成当前目标的母包清单和 `Assets/HMFWGenerated/link.xml`。配置了热更目录时，脚本重新加载后会同步副本，AA 的 Packed Mode 全量构建和增量构建也会在计算资源依赖前核对并同步副本。文件内容相同时保留原文件。进入 Play 前会校验母包清单，发现差异会在 Console 提示。播放期间无法保存或生成清单。采用 Unity 默认设置（开启 Domain Reload）时，每轮 Play 都会重新初始化类型缓存。
+不同 UI 的完整类名和别名不能重名。手动收集时，编辑器会在写文件前报告冲突的名称、两个 UI 类型和各自的程序集，构建 Player 时也会检查。同一个 UI 可以把自己的完整类名用作别名。
+
+只有在编辑模式下点击 **保存并收集** 才会生成清单和 `Assets/HMFWGenerated/link.xml`。进入 Play 或构建 Player（如 APK）前，HMFW 按当前构建目标扫描框架子类，核对母包清单和已配置的热更副本。清单缺失、格式错误或类名不一致时，Play 会在 Console 报错并继续运行，Player 构建会中止。请回到窗口点击 **保存并收集** 后重新构建。单独构建 AA 或其他热更资源时，HMFW 不校验或生成清单。采用 Unity 默认设置（开启 Domain Reload）时，每轮 Play 都会重新初始化类型缓存。
 
 ### 运行时查找与刷新
 
 直接调用 `FW.UIMgr.OpenUI("Home")` 即可。默认 `UIMgr` 和 `UIMgrFairyGUI` 都会自动初始化。提前调用 `Init()`、访问 `UGUIRoot` 或获取分组只会准备 UI 环境。首次按名称打开、查询或关闭界面时，管理器自动读取类型清单。提前调用补充、扫描或刷新接口也能准备类型表，UI 根节点仍在首次使用时创建。
 
-管理器跳过尚未加载的类型。已加载的 UI 如果缺少 `UIAttribute`、别名为空、完整类名或别名重复，管理器会报错并跳过该条，继续注册其余 UI。每个已注册的 UI 类型只反射读取一次 `UIAttribute`，打开、关闭和排序时复用缓存。
+管理器跳过尚未加载的类型。已加载的 UI 如果缺少 `UIAttribute` 或别名为空，管理器会报错并跳过该条。运行时直接按完整类名和别名登记，查询时优先使用别名。每个已注册的 UI 类型只反射读取一次 `UIAttribute`，打开、关闭和排序时复用缓存。
 
 热更增加了类时，在 DLL 加载完成后回到主线程。业务通过 AA 取得对应清单的 `TextAsset`，将 `text` 解析为字符串数组，然后交给相应的管理器。一份清单可以包含母包已有类型。`AddClassNames` 当场跳过已登记的类型，登记新类型。DLL 已加载时，一次调用后即可使用。
 
@@ -127,6 +129,8 @@ fsm.AddClassNames(fsmStateNames); // 只登记属于此宿主的状态
 - 自行重写 `ReloadClassData()` 的管理器负责自己的去重和重试规则。使用继承的类型表时，首次初始化完成后设置 `UIClassDataLoaded = true`。
 
 `GameFsmMgr` 和 `FSM<T>` 的泛型、`Type` 入口直接使用指定类型。按短类名查询时只解析同名候选，并缓存成功结果。目标程序集尚未加载时，本次查询失败，加载完成后可再次调用原接口。框架不会自动重放失败的请求。
+
+从大厅切换到战斗时，两个状态机都会在调用大厅的 `LeaveState()` 前将 `CurrentState` 设为战斗，`LastState` 设为大厅。此时 `CheckCurrentState<BattleState>()` 已返回 `true`。业务需要等切换完成再执行时，使用 `!fsm.BeStateChanging && fsm.CheckCurrentState<BattleState>()`。切换期间框架暂停状态更新，`FSM<T>` 的行为接口也等切换完成后才可取得。
 
 同一宿主类型的 `FSM<T>` 实例共享补充清单和类型缓存，各实例独立保存状态对象。`UIMgrBase` 和 `GameFsmMgrBase` 分别提供可重写的 `AddClassNames`、`ScanAndAddClasses` 和 `ReloadClassData`。直接继承这些基类并自行管理类型的业务管理器，需要按自己的注册规则实现相应接口。
 

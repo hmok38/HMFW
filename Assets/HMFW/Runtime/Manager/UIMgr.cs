@@ -844,15 +844,17 @@ namespace HMFW
                 Debug.LogError($"“{type}”的 UIAlias 为空。");
                 return;
             }
-            // 完整名和别名共用同一个查询入口，新名称不能遮住已注册的界面。
-            if (AllUIBaseTypes.TryGetValue(type.FullName, out var existing) || AllUIAliasTypes.TryGetValue(type.FullName, out existing) ||
-                AllUIAliasTypes.TryGetValue(attribute.UIAlias, out existing) || AllUIBaseTypes.TryGetValue(attribute.UIAlias, out existing))
-            {
-                Debug.LogError($"UI“{type.FullName}”（别名“{attribute.UIAlias}”）与 {ClassDataUtility.GetTypeName(existing)} 的注册名称冲突，跳过 {ClassDataUtility.GetTypeName(type)}。");
-                return;
-            }
             AllUIBaseTypes.Add(type.FullName, type);
-            AllUIAliasTypes.Add(attribute.UIAlias, type);
+            try
+            {
+                AllUIAliasTypes.Add(attribute.UIAlias, type);
+            }
+            catch (ArgumentException)
+            {
+                // 登记别名失败时撤销本次写入，避免下次追加时把这个类型当成已注册。
+                AllUIBaseTypes.Remove(type.FullName);
+                throw;
+            }
         }
 
         /// <summary>同一类型注册后复用 UI 特性，扩展管理器也可通过此方法读取。</summary>

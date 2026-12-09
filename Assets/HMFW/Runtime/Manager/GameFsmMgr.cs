@@ -15,16 +15,16 @@ namespace HMFW
         /**状态字典 */
         protected readonly Dictionary<string, GameStateBase> StateMap = new Dictionary<string, GameStateBase>();
 
-        // 场景测试脚本在新场景 Start 时通过 CheckCurrentState 判断是否已在切换到该场景。
-        private GameStateBase _targetState;
-
         /// <summary>是否正在切换游戏状态。切换期间暂停更新。</summary>
         public override bool BeStateChanging { get; protected set; }
 
-        /// <summary>成功进入且尚未开始退出的游戏状态。退出或进入失败后为空。</summary>
+        /// <summary>
+        /// 旧状态开始退出前就指向目标状态，此时目标状态可能尚未执行 EnterState。
+        /// 业务需要目标状态已就绪时，除了确认当前状态，还必须判断 <c>!BeStateChanging</c>。
+        /// </summary>
         public override GameStateBase CurrentState { get; protected set; }
 
-        /// <summary>最近一次成功退出的游戏状态，尚未成功退出过状态时为空。</summary>
+        /// <summary>本次切换开始退出的游戏状态，首次进入时为空。</summary>
         public override GameStateBase LastState { get; protected set; }
 
         public override GameStateBase RegState(string type)
@@ -76,32 +76,32 @@ namespace HMFW
             }
 
             var previousState = CurrentState;
+            bool waitingForEntry = false;
             var phase = "创建状态";
             BeStateChanging = true;
             try
             {
-                // 创建失败时保留旧状态。目标仅用于查询，进入成功前不能执行更新。
                 var nextState = GetStateInstance(type);
                 if (nextState == null)
                 {
                     return;
                 }
 
-                _targetState = nextState;
-                CurrentState = null;
+                // 从退出回调开始就能查询目标；整个切换期间暂停状态更新。
+                LastState = previousState;
+                CurrentState = nextState;
+                waitingForEntry = true;
                 if (previousState != null)
                 {
                     phase = "退出状态";
                     await previousState.LeaveState();
-                    LastState = previousState;
                     phase = "发送退出事件";
                     FW.GEventMgr.Trigger(OnLeaveStateInternal, previousState.GetType().Name);
                 }
 
-                // 先记录成功结果再通知监听者，进入失败时保持当前状态为空。
                 phase = "进入状态";
                 await nextState.EnterState(args);
-                CurrentState = nextState;
+                waitingForEntry = false;
                 phase = "发送进入事件";
                 FW.GEventMgr.Trigger(OnEnterStateInternal, nextState.GetType().Name);
             }
@@ -112,7 +112,11 @@ namespace HMFW
             }
             finally
             {
-                _targetState = null;
+                // 退出或进入失败、取消时，不能让尚未进入的状态开始更新。
+                if (waitingForEntry)
+                {
+                    CurrentState = null;
+                }
                 BeStateChanging = false;
             }
         }
@@ -158,14 +162,20 @@ namespace HMFW
             return state;
         }
 
-        /// <summary>按短类名检查当前状态，切换期间优先匹配目标状态，避免场景测试脚本重复加载。</summary>
+        /// <summary>
+        /// 按短类名检查当前游戏状态。切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public override bool CheckCurrentState(string type)
         {
-            var state = _targetState ?? CurrentState;
+            var state = CurrentState;
             return state != null && state.GetType().Name.Equals(type);
         }
 
-        /// <summary>按类型的短类名检查当前状态或正在切换的目标。匹配不代表已进入完成。</summary>
+        /// <summary>
+        /// 按类型的短类名检查当前游戏状态。切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public override bool CheckCurrentState<T>()
         {
             return CheckCurrentState(typeof(T).Name);
@@ -329,10 +339,13 @@ namespace HMFW
         /// </summary>
         public abstract bool BeStateChanging { get; protected set; }
 
-        /// <summary>成功进入且尚未开始退出的游戏状态。没有可用状态时为空。</summary>
+        /// <summary>
+        /// 默认管理器在旧状态开始退出前就指向目标状态，此时目标状态可能尚未执行 EnterState。
+        /// 业务需要目标状态已就绪时，除了确认当前状态，还必须判断 <c>!BeStateChanging</c>。
+        /// </summary>
         public abstract GameStateBase CurrentState { get; protected set; }
 
-        /// <summary>最近一次成功退出的游戏状态，尚未成功退出过状态时为空。</summary>
+        /// <summary>本次切换开始退出的游戏状态，首次进入时为空。</summary>
         public abstract GameStateBase LastState { get; protected set; }
 
         /// <summary>在主线程重载当前管理器的游戏状态清单。不使用清单的管理器无需处理。</summary>
@@ -399,10 +412,16 @@ namespace HMFW
         /// <returns></returns>
         public abstract GameStateBase GetStateInstance(Type tp);
 
-        /// <summary>按短类名检查游戏状态。默认管理器也匹配正在切换的目标，不表示进入已完成。</summary>
+        /// <summary>
+        /// 按短类名检查游戏状态。默认管理器在切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public abstract bool CheckCurrentState(string type);
 
-        /// <summary>按类型检查游戏状态。默认管理器也匹配正在切换的目标，不表示进入已完成。</summary>
+        /// <summary>
+        /// 按类型检查游戏状态。默认管理器在切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public abstract bool CheckCurrentState<T>() where T : GameStateBase;
 
         protected abstract void Update();

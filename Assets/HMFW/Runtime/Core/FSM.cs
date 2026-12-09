@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace HMFW
 {
-    /// <summary>各宿主共享状态名称清单，同一短名可以对应不同宿主的状态。</summary>
+    /// <summary>各宿主共享编辑器生成的状态清单，按状态短名查询。</summary>
     internal static class FSM
     {
         internal const string CLASS_DATA_FILE = "HMFWFsmStateClassData";
@@ -48,10 +48,13 @@ namespace HMFW
         /// <summary>是否正在创建、退出或进入状态。切换期间暂停更新和行为接口查询。</summary>
         public virtual bool BeStateChanging { get; protected set; }
 
-        /// <summary>成功进入且尚未开始退出的状态。退出或进入失败后为空。</summary>
+        /// <summary>
+        /// 旧状态开始退出前就指向目标状态，此时目标状态可能尚未执行 EnterState。
+        /// 业务需要目标状态已就绪时，除了确认当前状态，还必须判断 <c>!BeStateChanging</c>。
+        /// </summary>
         public virtual FsmState<T> CurrentState { get; protected set; }
 
-        /// <summary>最近一次成功退出的状态。尚未成功退出过状态或销毁清理完成时为空。</summary>
+        /// <summary>本次切换开始退出的状态，首次进入或销毁清理完成时为空。</summary>
         public virtual FsmState<T> LastState { get; protected set; }
 
         private FsmState<T> ReadyState => _isDestroyed || BeStateChanging ? null : CurrentState;
@@ -126,7 +129,8 @@ namespace HMFW
             }
 
             var previousState = CurrentState;
-            FsmState<T> lateState = null;
+            // 销毁时只退出已进入且尚未开始退出的状态。
+            var enteredState = previousState;
             var phase = "创建状态";
             BeStateChanging = true;
             try
@@ -138,13 +142,14 @@ namespace HMFW
                     return;
                 }
 
-                // 退出可能只完成部分清理。开始退出后即使失败，也不能恢复旧状态的更新。
-                CurrentState = null;
+                // 先公开目标供业务查询，进入成功前暂停更新和行为接口。
+                LastState = previousState;
+                CurrentState = nextState;
+                enteredState = null;
                 if (previousState != null)
                 {
                     phase = "退出状态";
                     await previousState.LeaveState();
-                    LastState = previousState;
                     if (_isDestroyed)
                     {
                         return;
@@ -153,14 +158,7 @@ namespace HMFW
 
                 phase = "进入状态";
                 await nextState.EnterState(args);
-                if (_isDestroyed)
-                {
-                    // 销毁期间才进入成功的状态只需退出一次，不对外提供。
-                    lateState = nextState;
-                    return;
-                }
-
-                CurrentState = nextState;
+                enteredState = nextState;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -169,11 +167,14 @@ namespace HMFW
             }
             finally
             {
+                if (enteredState == null)
+                {
+                    CurrentState = null;
+                }
                 BeStateChanging = false;
                 if (_isDestroyed)
                 {
-                    // 构造期间销毁时旧状态仍在运行。退出或进入失败时没有需要再次退出的状态。
-                    FinishDestroyAsync(lateState ?? CurrentState).Forget();
+                    FinishDestroyAsync(enteredState).Forget();
                 }
             }
         }
@@ -236,14 +237,20 @@ namespace HMFW
             return state;
         }
 
-        /// <summary>检查可执行行为的当前状态是否匹配短类名。切换中或销毁后返回 false。</summary>
+        /// <summary>
+        /// 按短类名检查当前状态，销毁后返回 false。切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public virtual bool CheckCurrentState(string type)
         {
-            var state = ReadyState;
-            return state != null && state.GetType().Name.Equals(type);
+            var state = CurrentState;
+            return !_isDestroyed && state != null && state.GetType().Name.Equals(type);
         }
 
-        /// <summary>按状态类型的短类名检查当前状态。切换中或销毁后返回 false。</summary>
+        /// <summary>
+        /// 按类型的短类名检查当前状态。切换期间查询目标状态也会返回 true。
+        /// 业务需要确认已切换到该状态时，必须同时满足本方法返回 true 和 <c>!BeStateChanging</c>。
+        /// </summary>
         public virtual bool CheckCurrentState<T2>() where T2 : FsmState<T>
         {
             return CheckCurrentState(typeof(T2).Name);
@@ -437,15 +444,16 @@ namespace HMFW
 
             // 先禁止重入。切换期间由正在执行的流程决定哪个状态需要退出。
             _isDestroyed = true;
+            var state = CurrentState;
+            CurrentState = null;
             if (!BeStateChanging)
             {
-                FinishDestroyAsync(CurrentState).Forget();
+                FinishDestroyAsync(state).Forget();
             }
         }
 
         private async UniTask FinishDestroyAsync(FsmState<T> state)
         {
-            CurrentState = null;
             try
             {
                 if (state != null)
