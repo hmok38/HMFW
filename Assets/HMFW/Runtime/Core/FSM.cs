@@ -13,16 +13,10 @@ namespace HMFW
         internal const string CLASS_DATA_FILE = "HMFWFsmStateClassData";
         private static ILookup<string, string> _stateNames;
 
-        internal static ILookup<string, string> GetStateNames(bool reload)
+        internal static ILookup<string, string> GetStateNames()
         {
-            if (reload || _stateNames == null)
+            if (_stateNames == null)
             {
-#if UNITY_EDITOR
-                if (_stateNames == null)
-                {
-                    FW.EditorClassDataEvents.Invalidated += static () => _stateNames = null;
-                }
-#endif
                 _stateNames = ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE)
                     .ToLookup(ClassDataUtility.GetShortTypeName, StringComparer.Ordinal);
             }
@@ -255,76 +249,161 @@ namespace HMFW
             return CheckCurrentState(typeof(T2).Name);
         }
 
-        // 同一宿主共享解析成功的类型，各状态机实例独立保存状态对象。
-        private static ILookup<string, string> _stateClassNames;
+        // 每种宿主共享待解析的名称和成功登记的类型，状态对象仍属于各个 FSM 实例。
+        private static Dictionary<string, List<string>> _pendingStateNames;
         private static readonly Dictionary<string, Type> _stateTypes = new Dictionary<string, Type>();
 
         protected virtual Type GetStateType(string typeName)
         {
-            if (_stateClassNames == null)
+            LoadStateClassNames();
+            if (typeName == null) return null;
+            if (_stateTypes.TryGetValue(typeName, out var type)) return type;
+            ResolvePendingStates(typeName);
+            if (_stateTypes.TryGetValue(typeName, out type)) return type;
+            Debug.LogError($"未找到宿主 {typeof(T)} 的状态“{typeName}”，请检查短类名、清单及程序集加载情况。");
+            return null;
+        }
+
+        private void LoadStateClassNames()
+        {
+            if (_pendingStateNames != null) return;
+            // 先准备空索引，扩展即可在初始化方法里直接调用 AddClassNames。
+            _pendingStateNames = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            try
             {
                 InitializeFsmClassData();
             }
-            if (_stateClassNames == null || typeName == null)
+            catch
             {
-                return null;
+                _pendingStateNames = null;
+                throw;
             }
-            if (_stateTypes.TryGetValue(typeName, out var type))
-            {
-                return type;
-            }
-
-            // 只解析同名候选。通过闭合泛型基类判断宿主，也能匹配间接继承的状态。
-            foreach (var name in _stateClassNames[typeName])
-            {
-                var candidate = ClassDataUtility.ResolveType(name);
-                if (candidate == null || !candidate.IsSubclassOf(typeof(FsmState<T>)))
-                {
-                    continue;
-                }
-                if (type != null)
-                {
-                    Debug.LogError($"宿主 {typeof(T)} 的状态短名“{typeName}”重复：{ClassDataUtility.GetTypeName(type)} 和 {name}。");
-                    return null;
-                }
-                type = candidate;
-            }
-            if (type == null)
-            {
-                Debug.LogError($"未找到宿主 {typeof(T)} 的状态“{typeName}”，请检查短类名、清单及程序集加载情况。");
-                return null;
-            }
-
-            _stateTypes.Add(typeName, type);
-            return type;
         }
 
-        /// <summary>首次按名称查询时复用已读取的 FSM 清单。</summary>
+        /// <summary>按短名索引默认清单，首次查询时只解析同名候选。扩展可用 AddClassNames 提供自己的清单。</summary>
         protected virtual void InitializeFsmClassData()
         {
-            LoadFsmStates(reload: false);
+            foreach (var group in FSM.GetStateNames())
+            {
+                if (_pendingStateNames.TryAdd(group.Key, group.Distinct().ToList())) continue;
+                AddStateClassNames(group);
+            }
         }
 
-        /// <summary>在主线程重读 FSM 清单，清除当前宿主的类型缓存，保留各实例的状态对象。</summary>
+        /// <summary>在主线程重试当前宿主尚未登记的状态，不触碰已登记的类型或实例。</summary>
         public virtual void ReloadClassData()
         {
-            LoadFsmStates(reload: true);
+            if (_isDestroyed) return;
+            LoadStateClassNames();
+            foreach (var shortName in _pendingStateNames.Keys.ToArray()) ResolvePendingStates(shortName);
         }
 
-        private static void LoadFsmStates(bool reload)
+        /// <summary>立即补充当前宿主的状态，可以传入所有宿主共用的 FSM 清单。</summary>
+        public virtual void AddClassNames(IEnumerable<string> names)
         {
-#if UNITY_EDITOR
-            if (_stateClassNames == null)
+            if (_isDestroyed) return;
+            LoadStateClassNames();
+            AddStateClassNames(ClassDataUtility.NormalizeClassNames(names));
+        }
+
+        /// <summary>扫描当前已加载的程序集，补充属于当前宿主的状态类型。</summary>
+        public virtual void ScanAndAddClasses()
+        {
+            if (_isDestroyed) return;
+            LoadStateClassNames();
+            var scannedTypes = new Dictionary<string, Type>(StringComparer.Ordinal);
+            foreach (var type in ClassDataUtility.ScanSubclasses(typeof(FsmState<T>)))
+                scannedTypes.TryAdd(ClassDataUtility.GetTypeName(type), type);
+            AddStateClassNames(scannedTypes.Keys, scannedTypes);
+        }
+
+        private static void AddStateClassNames(IEnumerable<string> names, Dictionary<string, Type> scannedTypes = null)
+        {
+            foreach (var group in names.Distinct(StringComparer.Ordinal).GroupBy(ClassDataUtility.GetShortTypeName))
             {
-                FW.EditorClassDataEvents.Invalidated += static () =>
+                var shortName = group.Key;
+                IEnumerable<string> additions = group;
+                if (_stateTypes.TryGetValue(shortName, out var registered))
                 {
-                    _stateClassNames = null;
-                    _stateTypes.Clear();
-                };
+                    var registeredName = ClassDataUtility.GetTypeName(registered);
+                    additions = group.Where(name => name != registeredName);
+                    if (!additions.Any()) continue;
+                }
+                if (_pendingStateNames.TryGetValue(shortName, out var pending))
+                {
+                    if (pending == null) continue; // 同一宿主已有多个可用的同名候选。
+                    // 重试会移除已解析的候选，先记下本批真正新增的名字。
+                    additions = additions.Except(pending, StringComparer.Ordinal).ToArray();
+                    ResolvePendingStates(shortName, scannedTypes);
+                    if (_pendingStateNames.TryGetValue(shortName, out pending) && pending == null) continue;
+                }
+                foreach (var name in additions)
+                {
+                    var type = ResolveStateClassName(name, scannedTypes);
+                    if (type == null)
+                    {
+                        if (!_pendingStateNames.TryGetValue(shortName, out pending))
+                        {
+                            pending = new List<string>();
+                            _pendingStateNames.Add(shortName, pending);
+                        }
+                        pending.Add(name);
+                    }
+                    else if (type.IsSubclassOf(typeof(FsmState<T>)))
+                    {
+                        RegisterStateType(shortName, type);
+                    }
+                }
             }
-#endif
-            _stateTypes.Clear();
-            _stateClassNames = FSM.GetStateNames(reload);
+        }
+
+        private static Type ResolveStateClassName(string name, Dictionary<string, Type> scannedTypes)
+        {
+            if (scannedTypes != null && scannedTypes.TryGetValue(name, out var type)) return type;
+            return ClassDataUtility.ResolveType(name);
+        }
+
+        private static void RegisterStateType(string shortName, Type type)
+        {
+            if (_stateTypes.TryAdd(shortName, type)) return;
+            var registered = _stateTypes[shortName];
+            if (registered != type)
+                Debug.LogError($"宿主 {typeof(T)} 的状态短名“{shortName}”冲突，保留 {registered}，跳过 {ClassDataUtility.GetTypeName(type)}。");
+        }
+
+        private static void ResolvePendingStates(string shortName, Dictionary<string, Type> scannedTypes = null)
+        {
+            if (!_pendingStateNames.TryGetValue(shortName, out var names) || names == null) return;
+            _stateTypes.TryGetValue(shortName, out var registered);
+            var registeredName = registered == null ? null : ClassDataUtility.GetTypeName(registered);
+            Type found = null;
+            for (int i = names.Count - 1; i >= 0; i--)
+            {
+                var name = names[i];
+                if (name == registeredName)
+                {
+                    names.RemoveAt(i);
+                    continue;
+                }
+                var type = ResolveStateClassName(name, scannedTypes);
+                if (type == null) continue;
+                names.RemoveAt(i);
+                if (!type.IsSubclassOf(typeof(FsmState<T>))) continue;
+                if (registered != null)
+                {
+                    RegisterStateType(shortName, type);
+                    continue;
+                }
+                if (found != null && found != type)
+                {
+                    Debug.LogError($"宿主 {typeof(T)} 的状态短名“{shortName}”重复：{ClassDataUtility.GetTypeName(found)} 和 {name}。");
+                    _pendingStateNames[shortName] = null;
+                    return;
+                }
+                found = type;
+            }
+            if (names.Count == 0) _pendingStateNames.Remove(shortName);
+            if (found != null) _stateTypes.Add(shortName, found);
         }
 
         /// <summary>更新已就绪的当前状态。</summary>

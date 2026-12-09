@@ -172,16 +172,13 @@ namespace HMFW
         }
 
         internal const string CLASS_DATA_FILE = "HMFWGameStateClassData";
+        private bool _initializingStateNames;
         protected Dictionary<string, string> StateClassNames;
         protected readonly Dictionary<string, Type> StateTypes = new Dictionary<string, Type>();
 
         protected virtual Type GetStateType(string typeName)
         {
-            // 首次按名查询才建索引。目标程序集尚未加载时不缓存失败结果。
-            if (StateClassNames == null)
-            {
-                ReloadClassData();
-            }
+            LoadStateClassNames();
             if (StateClassNames == null || typeName == null)
             {
                 return null;
@@ -201,41 +198,90 @@ namespace HMFW
                 return null;
             }
 
-            type = ClassDataUtility.ResolveType(name);
-            if (type == null || !type.IsSubclassOf(typeof(GameStateBase)))
+            type = AddStateType(typeName, name);
+            if (type == null)
             {
                 Debug.LogError($"无法解析游戏状态“{name}”，请检查程序集是否已加载及状态基类是否正确。");
-                return null;
             }
-            StateTypes.Add(typeName, type);
             return type;
         }
 
-        /// <summary>重读游戏状态清单，保留当前状态和已创建的状态实例。</summary>
+        // 自动初始化仍经过自定义管理器的 ReloadClassData。默认实现先建名称索引，按需解析状态。
+        private void LoadStateClassNames()
+        {
+            if (StateClassNames != null || _initializingStateNames) return;
+            _initializingStateNames = true;
+            try { ReloadClassData(); }
+            finally { _initializingStateNames = false; }
+        }
+
+        /// <summary>检查已知的游戏状态类名，只解析尚未登记的状态。</summary>
         public override void ReloadClassData()
         {
-#if UNITY_EDITOR
-            if (StateClassNames == null)
+            PrepareStateClassNames();
+            if (_initializingStateNames) return;
+            foreach (var pair in StateClassNames)
             {
-                FW.EditorClassDataEvents.Track(this, static manager =>
-                {
-                    manager.StateClassNames = null;
-                    manager.StateTypes.Clear();
-                });
+                if (pair.Value != null && !StateTypes.ContainsKey(pair.Key))
+                    AddStateType(pair.Key, pair.Value);
             }
-#endif
-            StateTypes.Clear();
+        }
+
+        private void PrepareStateClassNames()
+        {
+            if (StateClassNames != null) return;
             StateClassNames = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var name in ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE))
             {
                 var shortName = ClassDataUtility.GetShortTypeName(name);
-                if (!StateClassNames.TryAdd(shortName, name) && StateClassNames[shortName] != null)
-                {
-                    Debug.LogError($"游戏状态短名“{shortName}”重复：{StateClassNames[shortName]} 和 {name}。");
-                    // 保留冲突标记，避免按清单顺序误选一个状态。其他短名仍可正常查询。
-                    StateClassNames[shortName] = null;
-                }
+                if (StateClassNames.TryAdd(shortName, name)) continue;
+                var existing = StateClassNames[shortName];
+                if (existing == null || existing == name) continue;
+                Debug.LogError($"游戏状态短名“{shortName}”重复：{existing} 和 {name}。");
+                StateClassNames[shortName] = null;
             }
+        }
+
+        /// <summary>补充按短名查找的游戏状态类型，保留已有注册及状态实例。</summary>
+        public override void AddClassNames(IEnumerable<string> names)
+        {
+            PrepareStateClassNames();
+            foreach (var name in ClassDataUtility.NormalizeClassNames(names))
+                AddStateType(ClassDataUtility.GetShortTypeName(name), name);
+        }
+
+        /// <summary>扫描当前已加载的程序集，补充 GameStateBase 的具体子类。</summary>
+        public override void ScanAndAddClasses()
+        {
+            PrepareStateClassNames();
+            foreach (var type in ClassDataUtility.ScanSubclasses(typeof(GameStateBase)))
+                AddStateType(type.Name, ClassDataUtility.GetTypeName(type), type);
+        }
+
+        private Type AddStateType(string shortName, string name, Type type = null)
+        {
+            if (StateTypes.TryGetValue(shortName, out var registered))
+            {
+                if (ClassDataUtility.GetTypeName(registered) == name) return registered;
+                Debug.LogError($"游戏状态短名“{shortName}”冲突，保留 {registered}，跳过 {name}。");
+                return null;
+            }
+            bool listed = StateClassNames.TryGetValue(shortName, out var existing);
+            if (listed && existing != name)
+            {
+                Debug.LogError($"游戏状态短名“{shortName}”冲突，已有 {existing ?? "多个母包类型"}，跳过 {name}。");
+                return null;
+            }
+            type ??= ClassDataUtility.ResolveType(name);
+            if (type != null && !type.IsSubclassOf(typeof(GameStateBase)))
+            {
+                Debug.LogError($"“{name}”没有继承 GameStateBase。");
+                return null;
+            }
+            // 名称索引也保存尚未加载的类名，等 DLL 就绪后再登记 Type。
+            if (!listed) StateClassNames.Add(shortName, name);
+            if (type != null) StateTypes.Add(shortName, type);
+            return type;
         }
 
         protected override void Update()
@@ -293,6 +339,12 @@ namespace HMFW
         public virtual void ReloadClassData()
         {
         }
+
+        /// <summary>在主线程补充程序集限定的游戏状态类名。</summary>
+        public virtual void AddClassNames(IEnumerable<string> names) { }
+
+        /// <summary>在主线程扫描已加载的程序集，补充当前管理器支持的游戏状态类型。</summary>
+        public virtual void ScanAndAddClasses() { }
 
         /**向状态管理机注册状态 */
         public abstract GameStateBase RegState(string type);

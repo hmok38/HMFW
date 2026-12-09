@@ -85,7 +85,9 @@ public static class FWExtend
 
 ### 收集框架子类
 
-首次使用或从旧版清单升级时，在 Unity 中执行 **HMFW/收集框架子类**。新增、删除、改名或移动类型到其他程序集，以及切换到包含不同程序集的构建目标后，都要重新收集。仅修改 UI 别名时无需重新收集。
+在 Unity 中打开 **HMFW/收集框架子类** 窗口，点击 **保存并收集**。只使用母包时可以留空热更目录。使用 Addressables（AA）热更时，填写项目相对路径，例如 `Assets/Bundles/FrameworkClasses`，并选择业务已有的远程热更分组。发布后需要持续更新的清单适合放在 **Can Change Post Release** 分组。
+
+窗口会生成母包清单，并把内容相同的 JSON 写入热更目录，加入选定的 AA 分组。如果目录已经属于该分组，沿用已有的资源地址。项目设置保存在 `ProjectSettings/HMFWClassCollector.asset`。将配置、`Assets/HMFWGenerated`、热更目录及其 `.meta`、有改动的 AA 分组资产一并提交 Git，团队成员和打包机即可复用。以后更换或清空目录时，请检查旧目录的副本和 AA 条目，避免把过期清单继续打进资源包。
 
 在 [FrameworkClassCollector.Modules.cs](Assets/HMFW/Editor/FrameworkClassCollector.Modules.cs) 的 `_modules` 中，每个模块只需填写基类和清单名。基类需要能从 `HM.HMFW.Editor` 程序集访问。清单名与运行时读取的名称一致，不含目录和扩展名。
 
@@ -97,29 +99,36 @@ public static class FWExtend
 | `HMFWGameStateClassData.json` | `GameStateBase` | `GameFsmMgr` 按短类名查找游戏状态。 |
 | `HMFWFsmStateClassData.json` | `FsmState<>` | `FSM<T>` 从同名状态中选择继承 `FsmState<T>` 的类型。不同宿主可使用相同短类名。 |
 
-进入 Play 时，编辑器校对清单格式和类型名称，发现差异会在 Console 提示。构建 Player 前会校对磁盘上的清单，缺少文件、格式错误或类型名称不一致时会停止构建。UI 特性、别名和状态宿主由运行时管理器检查。
-
-收集菜单也会生成 `Assets/HMFWGenerated/link.xml`，供 Unity 构建时保留按名称加载的类型。将 `Assets/HMFWGenerated` 连同 Unity 生成的 `.meta` 文件纳入项目版本管理。
+构建 Player 前，HMFW 重新生成当前目标的母包清单和 `Assets/HMFWGenerated/link.xml`。配置了热更目录时，脚本重新加载后会同步副本，AA 的 Packed Mode 全量构建和增量构建也会在计算资源依赖前核对并同步副本。文件内容相同时保留原文件。进入 Play 前会校验母包清单，发现差异会在 Console 提示。播放期间无法保存或生成清单。采用 Unity 默认设置（开启 Domain Reload）时，每轮 Play 都会重新初始化类型缓存。
 
 ### 运行时查找与刷新
 
-直接调用 `FW.UIMgr.OpenUI("Home")` 即可。默认 `UIMgr` 和 `UIMgrFairyGUI` 都会自动初始化。提前调用 `Init()`、访问 `UGUIRoot` 或获取分组只会准备 UI 环境。首次按名称打开、查询或关闭界面时，管理器才读取类型清单。
+直接调用 `FW.UIMgr.OpenUI("Home")` 即可。默认 `UIMgr` 和 `UIMgrFairyGUI` 都会自动初始化。提前调用 `Init()`、访问 `UGUIRoot` 或获取分组只会准备 UI 环境。首次按名称打开、查询或关闭界面时，管理器自动读取类型清单。提前调用补充、扫描或刷新接口也能准备类型表，UI 根节点仍在首次使用时创建。
 
 管理器跳过尚未加载的类型。已加载的 UI 如果缺少 `UIAttribute`、别名为空、完整类名或别名重复，管理器会报错并跳过该条，继续注册其余 UI。每个已注册的 UI 类型只反射读取一次 `UIAttribute`，打开、关闭和排序时复用缓存。
 
-如果在热更程序集加载前已经读取过 UI 清单，加载完成后在主线程调用 `FW.UIMgr.ReloadClassData()`，再打开热更界面。若此前只初始化了 UI 环境，首次查询会自动读取清单。也可以提前刷新类型，刷新不会创建根节点，首次打开界面时会复用已注册的类型。
+热更增加了类时，在 DLL 加载完成后回到主线程。业务通过 AA 取得对应清单的 `TextAsset`，将 `text` 解析为字符串数组，然后交给相应的管理器。一份清单可以包含母包已有类型。`AddClassNames` 当场跳过已登记的类型，登记新类型。DLL 已加载时，一次调用后即可使用。
+
+```csharp
+FW.UIMgr.AddClassNames(uiNames);
+FW.GameFsmMgr.AddClassNames(gameStateNames);
+fsm.AddClassNames(fsmStateNames); // 只登记属于此宿主的状态
+```
+
+业务也可以单独调用 `FW.UIMgr.ScanAndAddClasses()`、`FW.GameFsmMgr.ScanAndAddClasses()` 或 `fsm.ScanAndAddClasses()`。每次调用只扫描当前已加载的程序集。启动和日常查询仍按需读取母包清单。
+
+如果提前传入了清单，管理器会保留尚未解析的类名。DLL 就绪后，调用对应模块的 `ReloadClassData()` 或再次传入这份清单，即可补上新类型。首次刷新会准备默认清单，之后只处理已知类名中尚未登记的类型。已注册的 UI 继续使用原来的别名和特性，已打开的界面、等待队列和状态实例继续使用原对象。
 
 继承 `UIMgr` 时，按需要重写以下方法。
 
 - `Init()` 负责准备根节点和分组。自行创建环境后设置 `Inited = true`，无需调用 `LoadUIClassData()`。
-- `UITypeDataInit()` 负责注册类型和别名。首次加载和显式刷新都会调用它，框架负责清理缓存和设置 `UIClassDataLoaded`。此时根节点可能尚未创建。要保留默认注册逻辑，可调用 `base.UITypeDataInit()`。
-- 完全重写 `ReloadClassData()` 且不调用基类实现时，由扩展自行管理缓存与编辑器失效处理。可用 `ClearUIClassData()` 清理继承的缓存，注册完成后设置 `UIClassDataLoaded = true`，即使当前没有可用类型也无需重复加载。
+- `UITypeDataInit()` 负责首次准备类型表。此时根节点可能尚未创建。继承的管理器可以调用 `base.UITypeDataInit()` 读取母包清单，也可以调用 `AddClassNames()` 提供自己的清单。后续刷新只重试待加载的类名。
+- `RegisterUIType(Type)` 负责登记单个 UI。重写别名规则时，将成功注册的类型放入 `AllUIBaseTypes[type.FullName]`，后续追加或扫描即可直接跳过。FairyGUI 扩展沿用默认实现。
+- 自行重写 `ReloadClassData()` 的管理器负责自己的去重和重试规则。使用继承的类型表时，首次初始化完成后设置 `UIClassDataLoaded = true`。
 
 `GameFsmMgr` 和 `FSM<T>` 的泛型、`Type` 入口直接使用指定类型。按短类名查询时只解析同名候选，并缓存成功结果。目标程序集尚未加载时，本次查询失败，加载完成后可再次调用原接口。框架不会自动重放失败的请求。
 
-需要重读状态清单时，分别调用 `FW.GameFsmMgr.ReloadClassData()` 或 `fsm.ReloadClassData()`。同一宿主类型的 `FSM<T>` 实例共享状态类型缓存。重载保留已创建的状态实例、当前状态、已打开的界面和等待队列。重载只读取现有清单，无法发现清单中没有的新类型。
-
-`UIMgrBase` 和 `GameFsmMgrBase` 分别提供可重写的 `ReloadClassData()`。使用自定义管理器时先将实例赋给对应的 `FW` 属性。不使用清单的管理器可以沿用空实现。
+同一宿主类型的 `FSM<T>` 实例共享补充清单和类型缓存，各实例独立保存状态对象。`UIMgrBase` 和 `GameFsmMgrBase` 分别提供可重写的 `AddClassNames`、`ScanAndAddClasses` 和 `ReloadClassData`。直接继承这些基类并自行管理类型的业务管理器，需要按自己的注册规则实现相应接口。
 
 - 旧扩展若重写了状态机的 `UITypeDataInit()`，请将 `GameFsmMgr` 中的重写移到 `ReloadClassData()`，将 `FSM<T>` 中的重写改为 `InitializeFsmClassData()`。调用基类方法时也要同步改名。
 - `FSM<T>.GetStateInstance<T2>()` 的类型参数和返回值已修正为当前宿主的状态类型 `T2`，约束为 `T2 : FsmState<T>`。重写此方法的扩展需要同步修改。

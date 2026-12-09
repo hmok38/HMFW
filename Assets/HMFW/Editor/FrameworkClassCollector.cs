@@ -7,7 +7,9 @@ using HMFW.Tools;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditor.AddressableAssets.Build.DataBuilders;
 using UnityEditor.Build;
+using UnityEditor.Build.Pipeline;
 using UnityEditor.Compilation;
 using UnityEngine;
 
@@ -18,60 +20,95 @@ namespace HMFW.Editor
     {
         private const string Output = "Assets/HMFWGenerated";
         private const string ResourcesFolder = Output + "/Resources";
+        internal const string EditModeRequiredMessage = "请退出播放模式后再收集框架子类。";
 
-        [MenuItem(ClassDataUtility.Menu)]
-        private static void Collect()
+        /// <summary>从当前目标的同一批类型生成母包清单、裁剪配置和可选的热更副本。</summary>
+        internal static List<string> Collect(string folder, bool requireExistingCopies = false)
         {
-            try
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
-                var preserved = new HashSet<Type>();
-                var lists = CollectClassLists(preserved);
-                var files = lists.ToDictionary(
-                    pair => $"{ResourcesFolder}/{pair.Key}.json",
-                    pair => JsonConvert.SerializeObject(pair.Value, Formatting.Indented));
-                files.Add($"{Output}/link.xml", LinkXml(preserved));
-                WriteFiles(files);
-                AssetDatabase.Refresh();
-                FW.EditorClassDataEvents.Invalidate();
-                var counts = lists.Select(pair => $"{pair.Key} 共 {pair.Value.Count} 个类");
-                Debug.Log($"已收集框架子类，{string.Join("，", counts)}，保存到 {ResourcesFolder}。");
+                throw new BuildFailedException(EditModeRequiredMessage);
             }
-            catch (Exception e)
+
+            var preserved = new HashSet<Type>();
+            var files = new Dictionary<string, string>();
+            var hotPaths = new List<string>();
+            var lists = CollectClassLists(preserved);
+            foreach (var pair in lists)
             {
-                Debug.LogError($"收集框架子类失败：{e.Message}");
+                var json = JsonConvert.SerializeObject(pair.Value, Formatting.Indented);
+                files.Add($"{ResourcesFolder}/{pair.Key}.json", json);
+                if (folder.Length == 0) continue;
+                var path = $"{folder}/{pair.Key}.json";
+                if (requireExistingCopies && (!File.Exists(path) || string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path))))
+                    throw new BuildFailedException($"AA 已经选好本次构建的资源，缺少清单 {path}。请在「{ClassDataUtility.Menu}」中保存并收集后重新构建。");
+                files.Add(path, json);
+                hotPaths.Add(path);
             }
+            files.Add($"{Output}/link.xml", LinkXml(preserved));
+            var changed = WriteFiles(files);
+            if (changed.Count > 0)
+            {
+                // 首次生成时让 Unity 一并导入新目录。后续打资源时只导入发生变化的文件。
+                if (changed.Any(path => !AssetDatabase.IsValidFolder(Path.GetDirectoryName(path).Replace('\\', '/'))))
+                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                else
+                    foreach (var path in changed) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            }
+            return hotPaths;
         }
 
         [InitializeOnLoadMethod]
-        private static void RegisterPlayModeCheck()
+        private static void RegisterEditorCallbacks()
         {
-            EditorApplication.playModeStateChanged += CheckOnPlay;
+            EditorApplication.playModeStateChanged += CheckBeforePlay;
+            // AA 会在打开增量构建窗口时检查静态分组。脚本重新加载后先同步清单，让这次检查也能看到变化。
+            EditorApplication.delayCall += SyncAfterScriptReload;
+            // AA 全量和内容更新的 Packed Mode 都在计算资源依赖前调用此回调。
+            var previous = ContentPipeline.BuildCallbacks.PostScriptsCallbacks;
+            ContentPipeline.BuildCallbacks.PostScriptsCallbacks = (parameters, results) =>
+            {
+                var result = previous?.Invoke(parameters, results) ?? ReturnCode.Success;
+                if ((int)result >= 0 && parameters is AddressableAssetsBundleBuildParameters &&
+                    FrameworkClassCollectorSettings.instance.HasHotFolder)
+                {
+                    FrameworkClassCollectorSettings.instance.CollectSaved(canAddEntries: false);
+                }
+                return result;
+            };
         }
 
-        private static void CheckOnPlay(PlayModeStateChange state)
+        private static void SyncAfterScriptReload()
         {
-            if (state != PlayModeStateChange.EnteredPlayMode) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode || !FrameworkClassCollectorSettings.instance.HasHotFolder) return;
+            try
+            {
+                FrameworkClassCollectorSettings.instance.CollectSaved(canAddEntries: true);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"同步框架子类清单失败：{e.Message}");
+            }
+        }
 
-            var error = GetValidationError(ClassDataUtility.LoadJson);
+        private static void CheckBeforePlay(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.ExitingEditMode) return;
+
+            var error = GetValidationError();
             if (error != null) Debug.LogError(error);
         }
 
-        /// <summary>构建前校验磁盘上的子类清单，有差异时停止构建。</summary>
+        // AddressablesPlayerBuildProcessor 的顺序为 1，先同步清单，再让 AA 准备 Player 资源。
+        public override int callbackOrder => 0;
+
+        /// <summary>先生成当前构建目标的清单，再交给 Player 和 Addressables 使用。</summary>
         public override void PrepareForBuild(BuildPlayerContext buildPlayerContext)
         {
-            var error = GetValidationError(ReadGeneratedFile);
-            if (error != null) throw new BuildFailedException(error);
+            FrameworkClassCollectorSettings.instance.CollectSaved(canAddEntries: true);
         }
 
-        private static JToken ReadGeneratedFile(string name)
-        {
-            var path = $"{ResourcesFolder}/{name}.json";
-            if (!File.Exists(path)) throw new FileNotFoundException($"缺少清单文件 {path}。", path);
-
-            return JToken.Parse(File.ReadAllText(path));
-        }
-
-        private static string GetValidationError(Func<string, JToken> loadFile)
+        private static string GetValidationError()
         {
             var errors = new List<string>();
             try
@@ -81,7 +118,7 @@ namespace HMFW.Editor
                     var differences = new List<string>();
                     try
                     {
-                        var saved = loadFile(list.Key);
+                        var saved = ClassDataUtility.LoadJson(list.Key);
                         if (saved == null) continue;
                         CompareNames(list.Value, saved, differences);
                     }
@@ -171,15 +208,15 @@ namespace HMFW.Editor
             return root.ToString();
         }
 
-        private static void WriteFiles(Dictionary<string, string> files)
+        private static ICollection<string> WriteFiles(Dictionary<string, string> files)
         {
-            Directory.CreateDirectory(ResourcesFolder);
             var previous = new Dictionary<string, byte[]>();
             try
             {
                 foreach (var file in files)
                 {
                     if (File.Exists(file.Key) && File.ReadAllText(file.Key) == file.Value) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(file.Key));
                     previous.Add(file.Key, File.Exists(file.Key) ? File.ReadAllBytes(file.Key) : null);
                     File.WriteAllText(file.Key, file.Value);
                 }
@@ -194,6 +231,7 @@ namespace HMFW.Editor
                 }
                 throw;
             }
+            return previous.Keys;
         }
     }
 }

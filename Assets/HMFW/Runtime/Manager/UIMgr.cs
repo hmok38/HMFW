@@ -25,6 +25,9 @@ namespace HMFW
         protected readonly Dictionary<string, Type> AllUIBaseTypes = new Dictionary<string, Type>();
         protected readonly Dictionary<string, Type> AllUIAliasTypes = new Dictionary<string, Type>();
         internal const string CLASS_DATA_FILE = "HMFWUIClassData";
+        private readonly HashSet<string> _pendingUIClassNames = new HashSet<string>(StringComparer.Ordinal);
+        private bool _loadingUIClassData;
+        private bool _initializingUIClassData;
         private readonly Dictionary<Type, UIAttribute> _uiAttributes = new Dictionary<Type, UIAttribute>();
 
         /// <summary>
@@ -747,68 +750,112 @@ namespace HMFW
         /// <summary>首次按名称查询时加载类型。业务已提前刷新时直接复用结果。</summary>
         protected void LoadUIClassData()
         {
-            if (!UIClassDataLoaded)
+            if (UIClassDataLoaded || _loadingUIClassData || _initializingUIClassData) return;
+            // 首次查询仍调用业务重写的刷新方法。追加和扫描只准备类型表。
+            _loadingUIClassData = true;
+            try
             {
                 ReloadClassData();
             }
+            finally
+            {
+                _loadingUIClassData = false;
+            }
         }
 
-        /// <summary>重建 UI 类型和特性缓存，不创建根节点，也不改变已打开的界面和等待队列。</summary>
+        /// <summary>首次读取 UI 清单，以后只重试未解析的类名。已有 UI 的别名和特性继续有效。</summary>
         public override void ReloadClassData()
         {
-#if UNITY_EDITOR
             if (!UIClassDataLoaded)
             {
-                FW.EditorClassDataEvents.Track(this, static manager => manager.ClearUIClassData());
+                PrepareUIClassData();
+                return;
             }
-#endif
-            ClearUIClassData();
-            UITypeDataInit();
-            UIClassDataLoaded = true;
+            foreach (var name in _pendingUIClassNames.ToArray()) AddUIClassName(name);
         }
 
-        /// <summary>
-        /// 注册 UI 完整类名和别名。自定义管理器可重写本方法，首次查询和显式刷新都会调用。
-        /// 调用时 UI 根节点可能尚未创建，缓存清理和加载标记由 ReloadClassData 处理。
-        /// </summary>
+        private void PrepareUIClassData()
+        {
+            if (UIClassDataLoaded || _initializingUIClassData) return;
+            _initializingUIClassData = true;
+            try
+            {
+                UITypeDataInit();
+                UIClassDataLoaded = true;
+            }
+            finally
+            {
+                _initializingUIClassData = false;
+            }
+        }
+
+        /// <summary>立即登记清单里的新 UI。尚未加载的类名留待下次重试，登记类型不创建 UI 根节点。</summary>
+        public override void AddClassNames(IEnumerable<string> names)
+        {
+            PrepareUIClassData();
+            foreach (var name in ClassDataUtility.NormalizeClassNames(names)) AddUIClassName(name);
+        }
+
+        /// <summary>扫描本次已加载的程序集，补充 UIBase 的具体子类。</summary>
+        public override void ScanAndAddClasses()
+        {
+            PrepareUIClassData();
+            foreach (var type in ClassDataUtility.ScanSubclasses(typeof(UIBase)))
+                AddUIClassName(ClassDataUtility.GetTypeName(type), type);
+        }
+
+        /// <summary>首次使用类型表时登记默认清单。自定义管理器可通过 AddClassNames 提供自己的类名。</summary>
         protected virtual void UITypeDataInit()
         {
-            foreach (var name in ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE))
-            {
-                var type = ClassDataUtility.ResolveType(name);
-                if (type == null)
-                {
-                    continue;
-                }
-                if (!type.IsSubclassOf(typeof(UIBase)))
-                {
-                    Debug.LogError($"“{name}”没有继承 UIBase，请运行「{ClassDataUtility.Menu}」。");
-                    continue;
-                }
-
-                var attribute = GetUIAttribute(type);
-                if (attribute == null)
-                {
-                    continue;
-                }
-                if (string.IsNullOrWhiteSpace(attribute.UIAlias))
-                {
-                    Debug.LogError($"“{name}”的 UIAlias 为空。");
-                    continue;
-                }
-
-                // 两个名称都有效再注册，避免通过不同入口打开不同的界面。
-                if (AllUIBaseTypes.ContainsKey(type.FullName) || AllUIAliasTypes.ContainsKey(attribute.UIAlias))
-                {
-                    Debug.LogError($"UI 完整类名“{type.FullName}”或别名“{attribute.UIAlias}”重复，已跳过“{name}”。");
-                    continue;
-                }
-                AllUIBaseTypes.Add(type.FullName, type);
-                AllUIAliasTypes.Add(attribute.UIAlias, type);
-            }
+            foreach (var name in ClassDataUtility.LoadTypeNames(CLASS_DATA_FILE)) AddUIClassName(name);
         }
 
-        /// <summary>同一类型在两次重载之间共用一份 UI 特性，扩展管理器也可通过此方法读取。</summary>
+        private void AddUIClassName(string name, Type type = null)
+        {
+            var fullName = name.Substring(0, name.IndexOf(','));
+            if (AllUIBaseTypes.TryGetValue(fullName, out var existing) && ClassDataUtility.GetTypeName(existing) == name)
+            {
+                _pendingUIClassNames.Remove(name);
+                return;
+            }
+            type ??= ClassDataUtility.ResolveType(name);
+            if (type == null)
+            {
+                _pendingUIClassNames.Add(name);
+                return;
+            }
+            _pendingUIClassNames.Remove(name);
+            RegisterUIType(type);
+        }
+
+        /// <summary>按完整类名和别名注册单个 UI。自定义管理器可重写此方法处理三种来源。</summary>
+        protected virtual void RegisterUIType(Type type)
+        {
+            if (!type.IsSubclassOf(typeof(UIBase)))
+            {
+                Debug.LogError($"“{type}”没有继承 UIBase。");
+                return;
+            }
+            if (AllUIBaseTypes.TryGetValue(type.FullName, out var registered) && registered == type) return;
+            var attribute = GetUIAttribute(type);
+            if (attribute == null) return;
+            if (string.IsNullOrWhiteSpace(attribute.UIAlias))
+            {
+                Debug.LogError($"“{type}”的 UIAlias 为空。");
+                return;
+            }
+            // 完整名和别名共用同一个查询入口，新名称不能遮住已注册的界面。
+            if (AllUIBaseTypes.TryGetValue(type.FullName, out var existing) || AllUIAliasTypes.TryGetValue(type.FullName, out existing) ||
+                AllUIAliasTypes.TryGetValue(attribute.UIAlias, out existing) || AllUIBaseTypes.TryGetValue(attribute.UIAlias, out existing))
+            {
+                Debug.LogError($"UI“{type.FullName}”（别名“{attribute.UIAlias}”）与 {ClassDataUtility.GetTypeName(existing)} 的注册名称冲突，跳过 {ClassDataUtility.GetTypeName(type)}。");
+                return;
+            }
+            AllUIBaseTypes.Add(type.FullName, type);
+            AllUIAliasTypes.Add(attribute.UIAlias, type);
+        }
+
+        /// <summary>同一类型注册后复用 UI 特性，扩展管理器也可通过此方法读取。</summary>
         protected UIAttribute GetUIAttribute(Type type)
         {
             if (_uiAttributes.TryGetValue(type, out var attribute))
@@ -835,10 +882,11 @@ namespace HMFW
             return attribute;
         }
 
-        /// <summary>清除类型和特性缓存，供自定义刷新逻辑和编辑器重新收集时使用。</summary>
+        /// <summary>供自定义管理器显式清空 UI 类型表，并在下次使用时重新初始化。</summary>
         protected void ClearUIClassData()
         {
             UIClassDataLoaded = false;
+            _pendingUIClassNames.Clear();
             _uiAttributes.Clear();
             AllUIBaseTypes.Clear();
             AllUIAliasTypes.Clear();
@@ -1080,6 +1128,12 @@ namespace HMFW
         public virtual void ReloadClassData()
         {
         }
+
+        /// <summary>在主线程补充程序集限定的 UI 类名。自定义管理器可按自己的注册方式处理。</summary>
+        public virtual void AddClassNames(IEnumerable<string> names) { }
+
+        /// <summary>在主线程扫描已加载的程序集，补充当前管理器支持的 UI 类型。</summary>
+        public virtual void ScanAndAddClasses() { }
 
         /// <summary>
         /// 获取某个ui组的设置文件，如果不存在则创建并保存
