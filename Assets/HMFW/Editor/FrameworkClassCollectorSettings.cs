@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace HMFW.Editor
 {
-    /// <summary>保存项目共享的热更清单输出目录。</summary>
+    /// <summary>保存项目共享的同步复制目录。填写后，每次收集都会将相同的清单复制到该目录。</summary>
     [FilePath("ProjectSettings/HMFWClassCollector.asset", FilePathAttribute.Location.ProjectFolder)]
     internal sealed class FrameworkClassCollectorSettings : ScriptableSingleton<FrameworkClassCollectorSettings>
     {

@@ -85,9 +85,11 @@ public static class FWExtend
 
 ### 收集框架子类
 
-在 Unity 中打开 **HMFW/收集框架子类** 窗口，点击 **保存并收集**。只使用母包时留空热更目录。需要热更副本时，填写项目内的相对目录，例如 `Assets/Bundles/FrameworkClasses` 或 `HotUpdate/FrameworkClasses`。热更目录不能位于 `Resources` 下。
+新增、删除或重命名 UI 类、游戏状态类或 `FSM<T>` 状态类后，退出播放模式，打开 Unity 菜单 **HMFW → 收集框架子类**，点击 **保存并收集**。收集成功后，清单会生成在 `Assets/HMFWGenerated/Resources`。
 
-所有模块收集、校验成功后，窗口才写入母包清单，并将相同的 JSON 写入已配置的热更目录。热更副本由业务使用自己的资源工具打包。目录设置保存在 `ProjectSettings/HMFWClassCollector.asset`。将设置和生成的文件提交 Git，`Assets` 下对应的 `.meta` 也一并提交。更换或清空热更目录时，请检查旧目录中的副本，避免继续打包过期清单。
+需要随热更发布清单时，在 **同步复制目录** 填写项目内、`Resources` 以外的相对路径，例如 `Assets/Bundles/FrameworkClasses`。以后每次点击 **保存并收集**，都会自动把相同的 JSON 清单复制一份到该目录，供项目的资源工具打包。留空时只生成母包清单。
+
+目录设置保存在 `ProjectSettings/HMFWClassCollector.asset`。将设置和生成的文件提交 Git，`Assets` 下对应的 `.meta` 也一并提交。更换或清空同步复制目录时，请检查旧目录中的副本，避免继续打包过期清单。
 
 在 [FrameworkClassCollector.Modules.cs](Assets/HMFW/Editor/FrameworkClassCollector.Modules.cs) 的 `_modules` 中，每个模块只需填写基类和清单名。基类需要能从 `HM.HMFW.Editor` 程序集访问。清单名与运行时读取的名称一致，不含目录和扩展名。
 

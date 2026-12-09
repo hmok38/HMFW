@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace HMFW.Editor
 {
-    /// <summary>设置项目的热更清单输出目录，并手动生成清单。</summary>
+    /// <summary>手动收集框架子类。填写同步复制目录后，每次收集都会将相同的清单复制到该目录。</summary>
     internal sealed class FrameworkClassCollectorWindow : EditorWindow
     {
         private string _folder;
@@ -32,8 +32,9 @@ namespace HMFW.Editor
             }
             using var disabled = new EditorGUI.DisabledScope(playing);
             EditorGUILayout.LabelField("母包清单", "Assets/HMFWGenerated/Resources");
-            _folder = EditorGUILayout.TextField("热更目录", _folder);
-            EditorGUILayout.HelpBox("热更目录使用项目相对路径，如 HotUpdate/FrameworkClasses。留空时仅生成母包清单。", MessageType.Info);
+            _folder = EditorGUILayout.TextField("同步复制目录", _folder);
+            EditorGUILayout.HelpBox("留空时只生成母包清单。填写后，每次点击“保存并收集”，都会自动把相同的清单复制一份到该目录。\n" +
+                "请填写项目内的相对路径，例如 Assets/Bundles/FrameworkClasses。请选择 Resources 以外的目录。", MessageType.Info);
             var settings = FrameworkClassCollectorSettings.instance;
             if (settings.HasHotFolder && _folder.Trim().Replace('\\', '/').TrimEnd('/') != settings.HotFolder)
                 EditorGUILayout.HelpBox($"更换目录后，请检查旧目录 {settings.HotFolder} 中的清单，避免继续打包旧副本。", MessageType.Info);
