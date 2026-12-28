@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>编辑自定义纹理导入配置，在当前窗口中展示最近一次手动检查的结果。</summary>
+    /// <summary>编辑纹理导入配置，展示检查结果，允许用户按预设组或单张纹理应用设置。</summary>
     internal sealed class CustomTextureImportWindow : EditorWindow
     {
         private const string TITLE = "自定义纹理设置(纹理预设)";
@@ -123,20 +123,25 @@ namespace HM.HMFW.Editor
             // 两个入口都先清空上次结果。检查被取消或失败时，不再显示旧列表。
             var window = GetWindow<CustomTextureImportWindow>();
             window.SetConfig(config);
+            window.RefreshResults(config);
+            window._scrollToResults = window._result != null;
+        }
+
+        private void RefreshResults(CustomTextureImportConfig config)
+        {
             try
             {
                 // 绘制用的校验结果可能早于本次目录变更，检查时重新读取有效范围。
-                window._result = CustomTextureImportChecker.Check(config);
-                window._scrollToResults = window._result != null;
+                _result = CustomTextureImportChecker.Check(config);
             }
             catch (Exception exception) when (exception is not ExitGUIException)
             {
-                window.ClearResults();
+                ClearResults();
                 Debug.LogException(exception, config);
                 EditorUtility.DisplayDialog("检查纹理失败", exception.Message, "确定");
             }
 
-            window.Repaint();
+            Repaint();
         }
 
         private void SetConfig(CustomTextureImportConfig config)
@@ -197,8 +202,10 @@ namespace HM.HMFW.Editor
             EditorGUILayout.LabelField("配置表的作用", EditorStyles.boldLabel);
             EditorGUILayout.LabelField(
                 "配置表保存开关和规则。每组选择一份 TextureImporter 预设，用列表的加减号增删路径。目录、文件和通配符可混填。\n" +
-                "启用后，工具只对首次导入且未携带 .meta 的纹理应用匹配的预设。重新导入已有纹理时不会再次应用。\n" +
-                "点击「检查纹理」只核对已有纹理的导入设置。工具会跳过缺失文件，保留配置，不计入统计。",
+                "启用后，工具只在首次导入未携带 .meta 的纹理时自动应用预设。重新导入已有纹理时不会自动覆盖设置。\n" +
+                "点击「检查纹理」只核对已有纹理的导入设置。工具会跳过缺失文件，保留配置，不计入统计。\n" +
+                "在待人工检查列表中，点击「设置」只处理这一张纹理。点击「统一设置」并确认后，工具会对整组应用预设。\n" +
+                "工具会重新导入有改动的纹理，并刷新检查结果。",
                 EditorStyles.wordWrappedLabel);
 
             EditorGUILayout.LabelField("路径匹配规则", EditorStyles.boldLabel);
@@ -261,24 +268,36 @@ namespace HM.HMFW.Editor
                 }
 
                 using var box = new EditorGUILayout.VerticalScope(EditorStyles.helpBox);
-                // 每组默认折叠。只有展开时才绘制该预设的纹理路径。
-                var label = new GUIContent($"{preset.name}（{group.Value.Count}）",
-                    $"展开查看不符合预设 {AssetDatabase.GetAssetPath(preset)} 的纹理。");
-                if (!EditorGUILayout.Foldout(_expandedPresets.Contains(preset), label, true))
+                using (new EditorGUILayout.HorizontalScope())
                 {
-                    _expandedPresets.Remove(preset);
-                    continue;
+                    string presetPath = AssetDatabase.GetAssetPath(preset);
+                    var label = new GUIContent($"{preset.name}（{group.Value.Count}）",
+                        $"展开查看不符合预设 {presetPath} 的纹理。");
+                    bool expanded = EditorGUILayout.Foldout(_expandedPresets.Contains(preset), label, true);
+                    var apply = new GUIContent("统一设置", "将本组预设应用到组内所有待检查的纹理。");
+                    if (GUILayout.Button(apply, GUILayout.Width(76)) && EditorUtility.DisplayDialog("统一设置",
+                        $"将预设「{preset.name}」应用到本组的 {group.Value.Count} 张纹理？\n{presetPath}\n\n" +
+                        "只覆盖预设包含的导入属性，并重新导入有改动的纹理。", "应用", "取消"))
+                    {
+                        QueueApply(preset, group.Value);
+                    }
+
+                    if (!expanded)
+                    {
+                        _expandedPresets.Remove(preset);
+                        continue;
+                    }
                 }
 
                 _expandedPresets.Add(preset);
-                foreach (var path in group.Value)
+                foreach (var (path, guid) in group.Value)
                 {
-                    DrawResultPath(path);
+                    DrawResultPath(path, preset, guid);
                 }
             }
         }
 
-        private static void DrawResultPath(string path)
+        private void DrawResultPath(string path, Preset preset = null, string guid = null)
         {
             using var row = new EditorGUILayout.HorizontalScope();
             if (GUILayout.Button(new GUIContent(path, $"在 Project 窗口定位 {path}"), EditorStyles.label,
@@ -287,7 +306,55 @@ namespace HM.HMFW.Editor
                 CustomTextureImportConfigEditor.Ping(path);
             }
 
+            // 检查失败的行没有可用的目标预设，只提供定位。
+            if (preset != null && GUILayout.Button(new GUIContent("设置", $"将预设「{preset.name}」应用到此纹理并重新导入。"),
+                GUILayout.Width(44)))
+            {
+                QueueApply(preset, new[] { (path, guid) });
+            }
+
             CustomTextureImportConfigEditor.DrawPingButton(path);
+        }
+
+        private void QueueApply(Preset preset, IReadOnlyList<(string Path, string Guid)> textures)
+        {
+            // 等当前列表绘制完再写入，防止重导入回调在遍历中清空检查结果。
+            var result = _result;
+            EditorApplication.delayCall += () =>
+            {
+                if (this == null || _result == null || _result != result)
+                {
+                    return;
+                }
+
+                var config = CustomTextureImportConfig.Load();
+                if (config == null || !config.Enabled || _editor == null || _editor.target != config ||
+                    _revision != EditorUtility.GetDirtyCount(config) || preset == null || result.HasChangedPresets())
+                {
+                    ClearResults();
+                    Repaint();
+                    EditorUtility.DisplayDialog("设置已取消", "配置表或预设已变化，请重新检查纹理。", "确定");
+                    return;
+                }
+
+                // 先移除旧结果，保留展开的组和滚动位置。写入完成后以实际导入设置为准。
+                _result = null;
+                try
+                {
+                    int failures = CustomTextureImportPostprocessor.ApplyBatch(config, textures, preset);
+                    if (failures > 0)
+                    {
+                        EditorUtility.DisplayDialog("设置纹理失败", $"{failures} 张纹理设置失败，请在控制台查看原因。", "确定");
+                    }
+                }
+                catch (Exception exception) when (exception is not ExitGUIException)
+                {
+                    Debug.LogException(exception, config);
+                    EditorUtility.DisplayDialog("设置纹理失败", exception.Message, "确定");
+                }
+
+                RefreshResults(config);
+            };
         }
     }
 }

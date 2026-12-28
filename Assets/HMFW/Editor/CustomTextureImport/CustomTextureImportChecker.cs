@@ -23,7 +23,8 @@ namespace HM.HMFW.Editor
         private readonly Dictionary<Preset, Dictionary<string, (string Prefix, PropertyMap Fields)>> _settings = new();
         private readonly PropertyMap _actual = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _platforms = new(StringComparer.Ordinal);
-        private readonly Dictionary<Preset, List<string>> _mismatches = new();
+        // 保留检查时的 GUID，避免用户点击设置时原路径已被另一张纹理占用。
+        private readonly Dictionary<Preset, List<(string Path, string Guid)>> _mismatches = new();
         private readonly Dictionary<string, string> _failures = new(StringComparer.OrdinalIgnoreCase);
         private Dictionary<Preset, int> _presetRevisions;
         private HashSet<string> _dependencies;
@@ -34,7 +35,7 @@ namespace HM.HMFW.Editor
 
         internal int MismatchCount { get; private set; }
 
-        internal IReadOnlyDictionary<Preset, List<string>> Mismatches => _mismatches;
+        internal IReadOnlyDictionary<Preset, List<(string Path, string Guid)>> Mismatches => _mismatches;
 
         internal IReadOnlyDictionary<string, string> Failures => _failures;
 
@@ -69,7 +70,7 @@ namespace HM.HMFW.Editor
                         return null;
                     }
 
-                    result.CheckTexture(path);
+                    result.CheckTexture(path, guids[i]);
                 }
 
                 // 记住检查时的路径。即使预设已被删除或失效目录重新出现，窗口也能识别这次变更。
@@ -114,7 +115,7 @@ namespace HM.HMFW.Editor
             return Match(path, out string conflict) != null || conflict != null;
         }
 
-        private void CheckTexture(string path)
+        private void CheckTexture(string path, string guid)
         {
             try
             {
@@ -139,7 +140,7 @@ namespace HM.HMFW.Editor
                 }
                 else
                 {
-                    AddMismatch(preset, path);
+                    AddMismatch(preset, path, guid);
                 }
             }
             catch (Exception exception) when (exception is not ExitGUIException)
@@ -493,15 +494,15 @@ namespace HM.HMFW.Editor
             return _actual.TryGetValue(prefix + OVERRIDE, out var flag) && flag.value == "1";
         }
 
-        private void AddMismatch(Preset preset, string path)
+        private void AddMismatch(Preset preset, string path, string guid)
         {
-            if (!_mismatches.TryGetValue(preset, out var paths))
+            if (!_mismatches.TryGetValue(preset, out var textures))
             {
-                paths = new List<string>();
-                _mismatches.Add(preset, paths);
+                textures = new List<(string, string)>();
+                _mismatches.Add(preset, textures);
             }
 
-            paths.Add(path);
+            textures.Add((path, guid));
             MismatchCount++;
         }
     }

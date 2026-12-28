@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.Callbacks;
+using UnityEditor.Presets;
 using UnityEngine;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>在导入完成后筛选新纹理，等 Unity 和 Spine 处理完毕再应用匹配的纹理导入预设。</summary>
+    /// <summary>等 Unity 和 Spine 处理完新纹理后应用预设，也为检查列表选中的纹理写入导入设置。</summary>
     internal sealed class CustomTextureImportPostprocessor : AssetPostprocessor
     {
         private const string RELOAD_KEY = "HMFW.CustomTextureImport.PendingImports";
@@ -173,7 +175,7 @@ namespace HM.HMFW.Editor
                 var config = CustomTextureImportConfig.Load();
                 if (config != null && config.Enabled)
                 {
-                    ApplyBatch(config);
+                    ApplyBatch(config, _applying.Select(item => (item.Key, item.Value)));
                 }
             }
             finally
@@ -182,27 +184,31 @@ namespace HM.HMFW.Editor
             }
         }
 
-        private static void ApplyBatch(CustomTextureImportConfig config)
+        /// <summary>按当前规则应用预设并返回失败数。手动设置时只允许应用检查列表中指定的预设。</summary>
+        internal static int ApplyBatch(CustomTextureImportConfig config,
+            IEnumerable<(string Path, string Guid)> textures, Preset expectedPreset = null)
         {
             var checker = new CustomTextureImportChecker(config);
             var changed = new List<(string Path, TextureImporter Importer)>();
-            foreach (var item in _applying)
+            int failures = 0;
+            foreach (var (path, guid) in textures)
             {
-                string path = item.Key;
                 try
                 {
-                    // 延迟期间原路径可能已被其他资源占用，只有 GUID 相同才允许写入。
-                    if (AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) != item.Value)
+                    // 文件可能在检查或首次导入后被移走或替换，只有原纹理仍在原路径时才写入。
+                    if (!File.Exists(path) ||
+                        AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets) != guid)
                     {
                         continue;
                     }
 
                     var preset = checker.Match(path, out string conflict);
-                    if (preset == null)
+                    if (preset == null || expectedPreset != null && preset != expectedPreset)
                     {
                         if (conflict != null)
                         {
-                            Debug.LogError($"新纹理 {path} 的文件规则冲突。{conflict}", config);
+                            failures++;
+                            Debug.LogError($"纹理 {path} 的文件规则冲突。{conflict}", config);
                         }
 
                         continue;
@@ -220,12 +226,14 @@ namespace HM.HMFW.Editor
                     }
                     else
                     {
+                        failures++;
                         Debug.LogError($"无法将纹理预设 {preset.name} 应用到 {path}。", preset);
                     }
                 }
                 catch (Exception exception) when (exception is not ExitGUIException)
                 {
-                    Debug.LogError($"处理新纹理 {path} 时出错。\n{exception}", config);
+                    failures++;
+                    Debug.LogError($"处理纹理 {path} 时出错。\n{exception}", config);
                 }
             }
 
@@ -245,6 +253,7 @@ namespace HM.HMFW.Editor
                     }
                     catch (Exception exception) when (exception is not ExitGUIException)
                     {
+                        failures++;
                         Debug.LogError($"保存或重新导入纹理 {item.Path} 时出错。\n{exception}", config);
                     }
                 }
@@ -256,6 +265,8 @@ namespace HM.HMFW.Editor
                     AssetDatabase.StopAssetEditing();
                 }
             }
+
+            return failures;
         }
 
         private static void SavePending()
