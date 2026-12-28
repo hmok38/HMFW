@@ -8,18 +8,18 @@ using UnityEngine;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>保存和校验项目的纹理导入配置。只有用户在窗口中点击创建时才会生成配置表。</summary>
-    internal sealed class ArtResourceConfig : ScriptableObject
+    /// <summary>保存自定义纹理导入开关和预设规则，校验路径并按目录整理规则。</summary>
+    internal sealed class CustomTextureImportConfig : ScriptableObject
     {
         private const string EDITOR_FOLDER = "Assets/Editor";
         private const string CONFIG_FOLDER = EDITOR_FOLDER + "/HMFW";
-        internal const string ASSET_PATH = CONFIG_FOLDER + "/ArtResourceConfig.asset";
+        internal const string ASSET_PATH = CONFIG_FOLDER + "/CustomTextureImportConfig.asset";
 
-        [Tooltip("启用后处理首次导入且没有导入设置的纹理，并允许手动检查已有纹理。")]
+        [Tooltip("启用后自动处理首次导入且未携带 .meta 的纹理，并允许手动检查已有纹理。")]
         [SerializeField] private bool _enabled;
 
         [Tooltip("每组路径共用一份纹理预设。文件路径优先，目录包含子目录。")]
-        [SerializeField] private List<ArtResourceGroup> _groups = new();
+        [SerializeField] private List<TextureImportRule> _groups = new();
 
         internal bool Enabled => _enabled;
 
@@ -32,12 +32,12 @@ namespace HM.HMFW.Editor
             return string.Equals(path, ASSET_PATH, StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static ArtResourceConfig Load()
+        internal static CustomTextureImportConfig Load()
         {
-            return AssetDatabase.LoadAssetAtPath<ArtResourceConfig>(ASSET_PATH);
+            return AssetDatabase.LoadAssetAtPath<CustomTextureImportConfig>(ASSET_PATH);
         }
 
-        internal static ArtResourceConfig Create()
+        internal static CustomTextureImportConfig Create()
         {
             // CreateAsset 会覆盖同名文件，先保护占用固定路径的其他资源和暂未导入的文件。
             if (File.Exists(ASSET_PATH) || Directory.Exists(ASSET_PATH) || Load() != null)
@@ -47,7 +47,7 @@ namespace HM.HMFW.Editor
 
             EnsureFolder("Assets", "Editor");
             EnsureFolder(EDITOR_FOLDER, "HMFW");
-            var config = CreateInstance<ArtResourceConfig>();
+            var config = CreateInstance<CustomTextureImportConfig>();
             try
             {
                 AssetDatabase.CreateAsset(config, ASSET_PATH);
@@ -237,9 +237,9 @@ namespace HM.HMFW.Editor
         {
         }
 
-        /// <summary>将一份纹理导入预设关联到指定文件和递归目录。</summary>
+        /// <summary>将一份纹理导入预设关联到目录、完整文件路径或带通配符的文件路径。</summary>
         [Serializable]
-        private sealed class ArtResourceGroup
+        private sealed class TextureImportRule
         {
             [Tooltip("选择从 TextureImporter 创建的预设，只会应用预设包含的属性。")]
             [SerializeField] private Preset _preset;

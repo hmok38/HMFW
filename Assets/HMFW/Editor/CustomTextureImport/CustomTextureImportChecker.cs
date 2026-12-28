@@ -10,8 +10,8 @@ using PropertyMap = System.Collections.Generic.Dictionary<string, UnityEditor.Pr
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>为自动导入和手动检查匹配文件路径和目录，并比较纹理设置。仅手动检查收集不符和失败的资源路径。</summary>
-    internal sealed class ArtResourceChecker
+    /// <summary>为自动导入和手动检查匹配纹理预设并比较导入设置。仅手动检查记录不符或检查失败的纹理。</summary>
+    internal sealed class CustomTextureImportChecker
     {
         private const string PLATFORM_SIZE = "m_PlatformSettings.Array.size";
         private const string PLATFORM_PREFIX = "m_PlatformSettings.Array.data[";
@@ -38,25 +38,25 @@ namespace HM.HMFW.Editor
 
         internal IReadOnlyDictionary<string, string> Failures => _failures;
 
-        internal ArtResourceChecker(ArtResourceConfig config)
+        internal CustomTextureImportChecker(CustomTextureImportConfig config)
         {
             _rules = config.GetRules();
         }
 
-        internal static ArtResourceChecker Check(ArtResourceConfig config)
+        internal static CustomTextureImportChecker Check(CustomTextureImportConfig config)
         {
             if (!config.Enabled)
             {
                 return null;
             }
 
-            var result = new ArtResourceChecker(config);
+            var result = new CustomTextureImportChecker(config);
             if (!result._rules.Values.Any(rules => rules.Any(rule => rule.Preset != null)))
             {
                 return null;
             }
 
-            const string TITLE = "检查美术资源";
+            const string TITLE = "检查纹理导入设置";
             try
             {
                 EditorUtility.DisplayProgressBar(TITLE, "正在按文件路径和目录收集纹理…", 0f);
@@ -69,15 +69,15 @@ namespace HM.HMFW.Editor
                         return null;
                     }
 
-                    result.CheckAsset(path);
+                    result.CheckTexture(path);
                 }
 
                 // 记住检查时的路径。即使预设已被删除或失效目录重新出现，窗口也能识别这次变更。
                 result._presetRevisions = config.Presets.Where(p => p != null).Distinct()
                     .ToDictionary(p => p, p => EditorUtility.GetDirtyCount(p));
                 var paths = result._presetRevisions.Keys.Select(p => AssetDatabase.GetAssetPath(p));
-                result._dependencies = config.Paths.Concat(paths).Append(ArtResourceConfig.ASSET_PATH)
-                    .SelectMany(ArtResourceConfig.PathAndParents).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                result._dependencies = config.Paths.Concat(paths).Append(CustomTextureImportConfig.ASSET_PATH)
+                    .SelectMany(CustomTextureImportConfig.PathAndParents).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 return result;
             }
             finally
@@ -114,7 +114,7 @@ namespace HM.HMFW.Editor
             return Match(path, out string conflict) != null || conflict != null;
         }
 
-        private void CheckAsset(string path)
+        private void CheckTexture(string path)
         {
             try
             {
@@ -144,7 +144,7 @@ namespace HM.HMFW.Editor
             }
             catch (Exception exception) when (exception is not ExitGUIException)
             {
-                // 保留单个资源的失败原因，继续检查其余资源。
+                // 记录当前纹理的失败原因，继续检查其余纹理。
                 _failures[path] = exception.Message;
             }
         }
@@ -152,10 +152,10 @@ namespace HM.HMFW.Editor
         internal Preset Match(string assetPath, out string conflict)
         {
             conflict = null;
-            string path = ArtResourceConfig.NormalizePath(assetPath);
-            string directory = ArtResourceConfig.ParentDirectory(path);
+            string path = CustomTextureImportConfig.NormalizePath(assetPath);
+            string directory = CustomTextureImportConfig.ParentDirectory(path);
             string name = Path.GetFileName(path);
-            foreach (string parent in ArtResourceConfig.PathAndParents(directory))
+            foreach (string parent in CustomTextureImportConfig.PathAndParents(directory))
             {
                 if (!_rules.TryGetValue(parent, out var rules))
                 {
@@ -204,7 +204,8 @@ namespace HM.HMFW.Editor
         /// <summary>定位只看当前这一条路径，按文件名排序后取第一张已导入的纹理。</summary>
         internal static string FindFirstTexture(string path)
         {
-            if (!ArtResourceConfig.TryParsePath(path, out string directory, out string pattern) || pattern == null)
+            if (!CustomTextureImportConfig.TryParsePath(path, out string directory, out string pattern) ||
+                pattern == null)
             {
                 return null;
             }
@@ -297,7 +298,7 @@ namespace HM.HMFW.Editor
             var directories = _rules.Where(pair => pair.Value.Any(rule => rule.Pattern == null && rule.Preset != null))
                 .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var roots = directories.Where(directory =>
-                !ArtResourceConfig.PathAndParents(directory).Skip(1).Any(directories.Contains)).ToArray();
+                !CustomTextureImportConfig.PathAndParents(directory).Skip(1).Any(directories.Contains)).ToArray();
             var guids = new HashSet<string>(StringComparer.Ordinal);
             if (roots.Length > 0)
             {
@@ -306,7 +307,7 @@ namespace HM.HMFW.Editor
 
             foreach (var pair in _rules)
             {
-                if (ArtResourceConfig.PathAndParents(pair.Key).Any(directories.Contains))
+                if (CustomTextureImportConfig.PathAndParents(pair.Key).Any(directories.Contains))
                 {
                     continue;
                 }
@@ -314,7 +315,7 @@ namespace HM.HMFW.Editor
                 // 文件路径可以单独使用。精确路径直接查 GUID，通配符只枚举所在目录一层。
                 var patterns = pair.Value.Where(rule => rule.Pattern != null && rule.Preset != null)
                     .Select(rule => rule.Pattern).ToArray();
-                if (!patterns.Any(ArtResourceConfig.HasWildcards))
+                if (!patterns.Any(CustomTextureImportConfig.HasWildcards))
                 {
                     foreach (string pattern in patterns)
                     {
@@ -361,7 +362,7 @@ namespace HM.HMFW.Editor
 
             return files.Where(file => !file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) &&
                 patterns.Any(pattern => MatchesFileName(pattern, Path.GetFileName(file))))
-                .Select(ArtResourceConfig.NormalizePath);
+                .Select(CustomTextureImportConfig.NormalizePath);
         }
 
         private static Dictionary<string, (string Prefix, PropertyMap Fields)> ReadSettings(Preset preset)

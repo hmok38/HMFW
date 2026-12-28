@@ -6,13 +6,13 @@ using UnityEngine;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>显示配置表的编辑器，并在当前窗口内保存和展示最近一次手动检查的结果。</summary>
-    internal sealed class ArtResourceConfigWindow : EditorWindow
+    /// <summary>编辑自定义纹理导入配置，在当前窗口中展示最近一次手动检查的结果。</summary>
+    internal sealed class CustomTextureImportWindow : EditorWindow
     {
         private const string TITLE = "自定义纹理设置(纹理预设)";
 
-        [NonSerialized] private ArtResourceConfigEditor _editor;
-        [NonSerialized] private ArtResourceChecker _result;
+        [NonSerialized] private CustomTextureImportConfigEditor _editor;
+        [NonSerialized] private CustomTextureImportChecker _result;
         [NonSerialized] private readonly HashSet<Preset> _expandedPresets = new();
         [NonSerialized] private bool _scrollToResults;
         [NonSerialized] private Vector2 _scroll;
@@ -26,12 +26,12 @@ namespace HM.HMFW.Editor
         {
             titleContent = new GUIContent(TITLE);
             _reload = true;
-            ArtResourcePostprocessor.AssetsChanged += OnAssetsChanged;
+            CustomTextureImportPostprocessor.AssetsChanged += OnAssetsChanged;
         }
 
         private void OnDisable()
         {
-            ArtResourcePostprocessor.AssetsChanged -= OnAssetsChanged;
+            CustomTextureImportPostprocessor.AssetsChanged -= OnAssetsChanged;
             ClearResults();
             DestroyImmediate(_editor);
             _editor = null;
@@ -41,7 +41,7 @@ namespace HM.HMFW.Editor
         {
             // 配置表缺失或移出固定位置时才重新查找。其他项目变更只需刷新路径校验提示。
             _reload = _editor == null || _editor.target == null ||
-                !ArtResourceConfig.IsConfigPath(AssetDatabase.GetAssetPath(_editor.target));
+                !CustomTextureImportConfig.IsConfigPath(AssetDatabase.GetAssetPath(_editor.target));
             Repaint();
         }
 
@@ -66,7 +66,7 @@ namespace HM.HMFW.Editor
         {
             if (_reload)
             {
-                SetConfig(ArtResourceConfig.Load());
+                SetConfig(CustomTextureImportConfig.Load());
             }
 
             using var view = new EditorGUILayout.ScrollViewScope(_scroll);
@@ -75,11 +75,11 @@ namespace HM.HMFW.Editor
             if (_editor == null || _editor.target == null)
             {
                 EditorGUILayout.HelpBox("当前项目尚未创建配置表。新配置默认关闭。", MessageType.Info);
-                if (GUILayout.Button(new GUIContent("创建配置表", $"在 {ArtResourceConfig.ASSET_PATH} 创建默认关闭的配置表。")))
+                if (GUILayout.Button(new GUIContent("创建配置表", $"在 {CustomTextureImportConfig.ASSET_PATH} 创建默认关闭的配置表。")))
                 {
                     try
                     {
-                        SetConfig(ArtResourceConfig.Create());
+                        SetConfig(CustomTextureImportConfig.Create());
                     }
                     catch (Exception exception) when (exception is not ExitGUIException)
                     {
@@ -98,11 +98,11 @@ namespace HM.HMFW.Editor
             {
                 using (new EditorGUI.DisabledScope(true))
                 {
-                    EditorGUILayout.ObjectField(new GUIContent("配置表", ArtResourceConfig.ASSET_PATH),
-                        _editor.target, typeof(ArtResourceConfig), false);
+                    EditorGUILayout.ObjectField(new GUIContent("配置表", CustomTextureImportConfig.ASSET_PATH),
+                        _editor.target, typeof(CustomTextureImportConfig), false);
                 }
 
-                ArtResourceConfigEditor.DrawPingButton(ArtResourceConfig.ASSET_PATH);
+                CustomTextureImportConfigEditor.DrawPingButton(CustomTextureImportConfig.ASSET_PATH);
             }
 
             _editor.OnInspectorGUI();
@@ -115,31 +115,31 @@ namespace HM.HMFW.Editor
         [MenuItem("HMFW/" + TITLE)]
         private static void Open()
         {
-            GetWindow<ArtResourceConfigWindow>();
+            GetWindow<CustomTextureImportWindow>();
         }
 
-        internal static void CheckResources(ArtResourceConfig config)
+        internal static void CheckTextures(CustomTextureImportConfig config)
         {
             // 两个入口都先清空上次结果。检查被取消或失败时，不再显示旧列表。
-            var window = GetWindow<ArtResourceConfigWindow>();
+            var window = GetWindow<CustomTextureImportWindow>();
             window.SetConfig(config);
             try
             {
                 // 绘制用的校验结果可能早于本次目录变更，检查时重新读取有效范围。
-                window._result = ArtResourceChecker.Check(config);
+                window._result = CustomTextureImportChecker.Check(config);
                 window._scrollToResults = window._result != null;
             }
             catch (Exception exception) when (exception is not ExitGUIException)
             {
                 window.ClearResults();
                 Debug.LogException(exception, config);
-                EditorUtility.DisplayDialog("检查资源失败", exception.Message, "确定");
+                EditorUtility.DisplayDialog("检查纹理失败", exception.Message, "确定");
             }
 
             window.Repaint();
         }
 
-        private void SetConfig(ArtResourceConfig config)
+        private void SetConfig(CustomTextureImportConfig config)
         {
             ClearResults();
             _reload = false;
@@ -149,7 +149,8 @@ namespace HM.HMFW.Editor
                 DestroyImmediate(_editor);
                 _editor = config == null
                     ? null
-                    : (ArtResourceConfigEditor)UnityEditor.Editor.CreateEditor(config, typeof(ArtResourceConfigEditor));
+                    : (CustomTextureImportConfigEditor)UnityEditor.Editor.CreateEditor(config,
+                        typeof(CustomTextureImportConfigEditor));
             }
         }
 
@@ -184,29 +185,29 @@ namespace HM.HMFW.Editor
 
             EditorGUILayout.LabelField("功能用途", EditorStyles.boldLabel);
             EditorGUILayout.LabelField(
-                "按目录或文件路径指定纹理导入参数。例如，同一目录中的 UI 图标和背景图可以使用不同的压缩格式。",
+                "按目录或文件名为纹理指定导入预设。例如，给 UI 目录设置一种压缩格式，再给其中的图标单独设置另一种。",
                 EditorStyles.wordWrappedLabel);
 
             EditorGUILayout.LabelField("预设生效顺序", EditorStyles.boldLabel);
             EditorGUILayout.LabelField(
                 "Unity 默认预设 → Spine 纹理预设（如适用）→ 自定义纹理设置\n" +
-                "多个预设指定同一属性时，以最后应用的值为准。自定义预设排除的属性保留之前的设置。",
+                "自定义预设只覆盖它包含的属性。排除的属性保留前面步骤的设置。",
                 EditorStyles.wordWrappedLabel);
 
             EditorGUILayout.LabelField("配置表的作用", EditorStyles.boldLabel);
             EditorGUILayout.LabelField(
-                "配置表控制功能开关。每组选择一份纹理预设，在同一个路径列表里填写目录、文件或通配符。\n" +
-                "启用后，首次导入且未携带 .meta 文件的纹理会自动应用匹配的预设。\n" +
-                "点击「检查资源」只核对已有纹理。缺失的文件会直接跳过，配置仍然保留。",
+                "配置表保存开关和规则。每组选择一份 TextureImporter 预设，用列表的加减号增删路径。目录、文件和通配符可混填。\n" +
+                "启用后，工具只对首次导入且未携带 .meta 的纹理应用匹配的预设。重新导入已有纹理时不会再次应用。\n" +
+                "点击「检查纹理」只核对已有纹理的导入设置。工具会跳过缺失文件，保留配置，不计入统计。",
                 EditorStyles.wordWrappedLabel);
 
             EditorGUILayout.LabelField("路径匹配规则", EditorStyles.boldLabel);
             EditorGUILayout.LabelField(
-                "目录包含全部子目录，子目录优先。文件路径只匹配指定目录内的文件，优先于目录规则。\n" +
-                "每行填写一条完整路径，如 Assets/UI、Assets/UI/Gold.png 或 Assets/UI/Icon_*.png。\n" +
-                "匹配时忽略大小写。文件名中 * 匹配零个或多个字符，? 匹配单个字符。\n" +
-                "点击通配符旁的「定位」，会按文件名排序并定位第一张匹配的纹理。\n" +
-                "多条不同的文件规则同时匹配一张纹理时，工具会提示冲突并跳过这张纹理。",
+                "每行填写一条从 Assets 开始的路径。例如，Assets/UI 包含全部子目录，子目录有自己的规则时优先使用。\n" +
+                "Assets/UI/Gold.png 和 Assets/UI/Icon_*.png 只匹配 UI 这一层，优先于目录规则。\n" +
+                "匹配忽略大小写。通配符只能用于文件名，* 匹配零个或多个字符，? 匹配一个字符。\n" +
+                "多条不同的文件规则命中同一张纹理时，工具会提示冲突并跳过该纹理。\n" +
+                "点击通配符旁的「定位」，可按文件名顺序找到第一张匹配的纹理。",
                 EditorStyles.wordWrappedLabel);
         }
 
@@ -283,10 +284,10 @@ namespace HM.HMFW.Editor
             if (GUILayout.Button(new GUIContent(path, $"在 Project 窗口定位 {path}"), EditorStyles.label,
                 GUILayout.MinWidth(0), GUILayout.ExpandWidth(true)))
             {
-                ArtResourceConfigEditor.Ping(path);
+                CustomTextureImportConfigEditor.Ping(path);
             }
 
-            ArtResourceConfigEditor.DrawPingButton(path);
+            CustomTextureImportConfigEditor.DrawPingButton(path);
         }
     }
 }

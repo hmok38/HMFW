@@ -7,10 +7,10 @@ using UnityEngine;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>收集本轮首次导入的纹理，等 Unity 和 Spine 完成嵌套导入后再应用项目预设。</summary>
-    internal sealed class ArtResourcePostprocessor : AssetPostprocessor
+    /// <summary>在导入完成后筛选新纹理，等 Unity 和 Spine 处理完毕再应用匹配的纹理导入预设。</summary>
+    internal sealed class CustomTextureImportPostprocessor : AssetPostprocessor
     {
-        private const string RELOAD_KEY = "HMFW.ArtResourceConfig.PendingImports";
+        private const string RELOAD_KEY = "HMFW.CustomTextureImport.PendingImports";
 
         private static readonly HashSet<string> _created = new(StringComparer.OrdinalIgnoreCase);
         private static Dictionary<string, string> _pending = new(StringComparer.OrdinalIgnoreCase);
@@ -63,7 +63,7 @@ namespace HM.HMFW.Editor
             // 原目录下的记录全部失效。目标目录可能同时加入了新图，只删除明确移动过来的路径。
             var removed = new HashSet<string>(deleted, StringComparer.OrdinalIgnoreCase);
             removed.UnionWith(movedFrom);
-            bool IsRemoved(string path) => ArtResourceConfig.PathAndParents(path).Any(removed.Contains);
+            bool IsRemoved(string path) => CustomTextureImportConfig.PathAndParents(path).Any(removed.Contains);
             _created.RemoveWhere(IsRemoved);
             foreach (string path in _pending.Keys.Where(IsRemoved).ToArray())
             {
@@ -79,7 +79,7 @@ namespace HM.HMFW.Editor
 
         private static void CollectTextures(string[] imported)
         {
-            ArtResourceConfig config = null;
+            CustomTextureImportConfig config = null;
             foreach (string path in imported)
             {
                 if (!_created.Remove(path))
@@ -97,7 +97,7 @@ namespace HM.HMFW.Editor
 
                     if (config == null)
                     {
-                        config = ArtResourceConfig.Load();
+                        config = CustomTextureImportConfig.Load();
                         if (config == null || !config.Enabled)
                         {
                             _created.Clear();
@@ -118,7 +118,7 @@ namespace HM.HMFW.Editor
                 }
                 catch (Exception exception) when (exception is not ExitGUIException)
                 {
-                    Debug.LogError($"确认首次导入的资源 {path} 时出错。\n{exception}", config);
+                    Debug.LogError($"判断 {path} 是否为首次导入的纹理时出错。\n{exception}", config);
                 }
             }
         }
@@ -170,7 +170,7 @@ namespace HM.HMFW.Editor
             _pending = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                var config = ArtResourceConfig.Load();
+                var config = CustomTextureImportConfig.Load();
                 if (config != null && config.Enabled)
                 {
                     ApplyBatch(config);
@@ -182,9 +182,9 @@ namespace HM.HMFW.Editor
             }
         }
 
-        private static void ApplyBatch(ArtResourceConfig config)
+        private static void ApplyBatch(CustomTextureImportConfig config)
         {
-            var checker = new ArtResourceChecker(config);
+            var checker = new CustomTextureImportChecker(config);
             var changed = new List<(string Path, TextureImporter Importer)>();
             foreach (var item in _applying)
             {

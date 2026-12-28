@@ -7,9 +7,9 @@ using SearchUtils = UnityEditor.Search.SearchUtils;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>在配置表 Inspector 和工具窗口中编辑同一份配置，并把检查请求交给窗口。</summary>
-    [CustomEditor(typeof(ArtResourceConfig))]
-    internal sealed class ArtResourceConfigEditor : UnityEditor.Editor
+    /// <summary>在 Inspector 和纹理设置窗口中编辑同一份导入配置，并通知窗口执行手动检查。</summary>
+    [CustomEditor(typeof(CustomTextureImportConfig))]
+    internal sealed class CustomTextureImportConfigEditor : UnityEditor.Editor
     {
         private const float PING_WIDTH = 44f;
 
@@ -30,18 +30,18 @@ namespace HM.HMFW.Editor
         /// <summary>先提交序列化属性，再校验目录和文件路径，决定能否检查。</summary>
         public override void OnInspectorGUI()
         {
-            var config = (ArtResourceConfig)target;
-            if (!ArtResourceConfig.IsConfigPath(AssetDatabase.GetAssetPath(config)))
+            var config = (CustomTextureImportConfig)target;
+            if (!CustomTextureImportConfig.IsConfigPath(AssetDatabase.GetAssetPath(config)))
             {
-                EditorGUILayout.HelpBox($"工具只读取 {ArtResourceConfig.ASSET_PATH}。", MessageType.Warning);
+                EditorGUILayout.HelpBox($"工具只读取 {CustomTextureImportConfig.ASSET_PATH}。", MessageType.Warning);
                 return;
             }
 
             serializedObject.Update();
             EditorGUILayout.PropertyField(serializedObject.FindProperty("_enabled"),
-                new GUIContent("启用自定义纹理设置", "启用后自动处理新纹理，并允许手动检查已有纹理。"));
-            EditorGUILayout.HelpBox("路径列表可混填目录、文件和通配符。文件规则优先于目录，子目录优先于父目录。\n" +
-                "修改配置或关闭功能不会改变已有纹理的导入设置。", MessageType.Info);
+                new GUIContent("启用自定义纹理设置", "启用后自动处理首次导入且未携带 .meta 的纹理，并允许手动检查已有纹理。"));
+            EditorGUILayout.HelpBox("路径从 Assets 开始。文件规则优先于目录规则，子目录优先于父目录。\n" +
+                "修改配置或手动检查都不会改变已有纹理的导入设置。", MessageType.Info);
             var listChanged = DrawGroups(serializedObject.FindProperty("_groups"));
 
             serializedObject.ApplyModifiedProperties();
@@ -68,9 +68,9 @@ namespace HM.HMFW.Editor
 
             EditorGUILayout.Space();
             using var disabled = new EditorGUI.DisabledScope(!config.Enabled || !_hasValidRules);
-            if (GUILayout.Button(new GUIContent("检查资源", "检查匹配目录或文件路径的纹理，在工具窗口查看结果。")))
+            if (GUILayout.Button(new GUIContent("检查纹理", "对照预设检查已有纹理的导入设置，跳过缺失文件。")))
             {
-                ArtResourceConfigWindow.CheckResources(config);
+                CustomTextureImportWindow.CheckTextures(config);
                 GUIUtility.ExitGUI();
             }
         }
@@ -91,7 +91,7 @@ namespace HM.HMFW.Editor
                 {
                     group.isExpanded = EditorGUILayout.Foldout(group.isExpanded,
                         new GUIContent($"配置组 {index}", "展开或收起预设和路径列表。"), true);
-                    if (GUILayout.Button(new GUIContent("删除组", "只移除此组配置，保留项目中的资源。"), GUILayout.Width(60)))
+                    if (GUILayout.Button(new GUIContent("删除组", "移除此组配置，保留纹理和预设。"), GUILayout.Width(60)))
                     {
                         groups.DeleteArrayElementAtIndex(index);
                         return true;
@@ -133,7 +133,7 @@ namespace HM.HMFW.Editor
                 return;
             }
 
-            if (preset != null && !ArtResourceConfig.IsTexturePreset(preset))
+            if (preset != null && !CustomTextureImportConfig.IsTexturePreset(preset))
             {
                 EditorUtility.DisplayDialog("预设类型不符", "请选择 TextureImporter 的纹理导入预设。", "确定");
                 return;
@@ -147,7 +147,7 @@ namespace HM.HMFW.Editor
             var rect = position ?? EditorGUILayout.GetControlRect(false, EditorGUIUtility.singleLineHeight,
                 GUILayout.Width(PING_WIDTH));
             using var disabled = new EditorGUI.DisabledScope(string.IsNullOrEmpty(path));
-            string hint = ArtResourceConfig.HasWildcards(path)
+            string hint = CustomTextureImportConfig.HasWildcards(path)
                 ? "按文件名排序，定位第一张匹配的纹理。"
                 : $"在 Project 窗口定位 {path}";
             if (GUI.Button(rect, new GUIContent("定位", hint)))
@@ -159,9 +159,9 @@ namespace HM.HMFW.Editor
         internal static void Ping(string path)
         {
             // 只在点击时查找第一张匹配的纹理，避免窗口每次重绘都扫描目录。
-            if (ArtResourceConfig.HasWildcards(path))
+            if (CustomTextureImportConfig.HasWildcards(path))
             {
-                string first = ArtResourceChecker.FindFirstTexture(path);
+                string first = CustomTextureImportChecker.FindFirstTexture(path);
                 if (string.IsNullOrEmpty(first))
                 {
                     EditorUtility.DisplayDialog("定位纹理", $"没有找到匹配的纹理。\n{path}", "确定");
@@ -179,7 +179,7 @@ namespace HM.HMFW.Editor
         }
 
         /// <summary>只在路径输入框旁保留定位按钮，由 Unity 绘制列表本身。</summary>
-        [CustomPropertyDrawer(typeof(ArtResourceConfig.TexturePathAttribute))]
+        [CustomPropertyDrawer(typeof(CustomTextureImportConfig.TexturePathAttribute))]
         private sealed class TexturePathDrawer : PropertyDrawer
         {
             /// <summary>为当前路径分配输入框和定位按钮的空间。</summary>
@@ -196,7 +196,7 @@ namespace HM.HMFW.Editor
                     property.stringValue = value;
                 }
 
-                DrawPingButton(ArtResourceConfig.NormalizePath(property.stringValue), button);
+                DrawPingButton(CustomTextureImportConfig.NormalizePath(property.stringValue), button);
             }
         }
     }

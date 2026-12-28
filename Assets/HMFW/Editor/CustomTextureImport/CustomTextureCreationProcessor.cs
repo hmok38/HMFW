@@ -4,8 +4,8 @@ using UnityEditor;
 
 namespace HM.HMFW.Editor
 {
-    /// <summary>在主进程根据 Unity 即将创建的 .meta 文件记录新资源路径。</summary>
-    internal sealed class ArtResourceCreationProcessor : AssetModificationProcessor
+    /// <summary>在主进程记录即将生成 .meta 的资源路径，导入完成后再判断是否为新纹理。</summary>
+    internal sealed class CustomTextureCreationProcessor : AssetModificationProcessor
     {
         private static void OnWillCreateAsset(string path)
         {
@@ -17,11 +17,11 @@ namespace HM.HMFW.Editor
                 return;
             }
 
-            path = ArtResourceConfig.NormalizePath(path);
+            path = CustomTextureImportConfig.NormalizePath(path);
             if (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(ArtResourceConfig.ASSET_PATH) && !File.Exists(path))
+                File.Exists(CustomTextureImportConfig.ASSET_PATH) && !File.Exists(path))
             {
-                ArtResourcePostprocessor.RecordCreation(path.Substring(0, path.Length - SUFFIX.Length));
+                CustomTextureImportPostprocessor.RecordCreation(path.Substring(0, path.Length - SUFFIX.Length));
             }
         }
     }
