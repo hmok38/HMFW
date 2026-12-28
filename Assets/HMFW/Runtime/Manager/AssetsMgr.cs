@@ -65,6 +65,12 @@ namespace HMFW
             return HM.HMAddressableManager.HasAssets(resName);
         }
 
+        /// <inheritdoc/>
+        public override void GetResourceNames(HashSet<string> loaded, HashSet<string> loading)
+        {
+            HMAddressableManager.GetResourceNames(loaded, loading);
+        }
+
         public override bool ReleaseRes(UnityEngine.Object res)
         {
             return HM.HMAddressableManager.ReleaseRes(res);
@@ -164,6 +170,17 @@ namespace HMFW
         /// <param name="resName"></param>
         /// <returns></returns>
         public abstract bool HasAssets(string resName);
+
+        /// <summary>
+        /// 获取当前已加载完成和正在加载的普通资源地址。
+        /// 必须在 Unity 主线程调用。方法内部不会清空传入的集合。
+        /// 两个参数传入同一个集合时，可获取两类资源地址的并集。
+        /// </summary>
+        /// <param name="loaded">接收已加载成功且对象仍有效的资源主地址。传入 null 时跳过此类资源。</param>
+        /// <param name="loading">接收加载中的资源主地址，尚未解析出位置时使用规范化的请求地址。传入 null 时跳过此类资源。</param>
+        /// <exception cref="ArgumentNullException">两个集合都为 null。</exception>
+        /// <exception cref="InvalidOperationException">调用线程不是 Unity 主线程。</exception>
+        public abstract void GetResourceNames(HashSet<string> loaded, HashSet<string> loading);
 
         public abstract bool ReleaseRes(UnityEngine.Object res);
 

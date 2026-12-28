@@ -1,8 +1,8 @@
 {
   "name": "com.hm.hmfw",
-  "version": "1.8.27",
+  "version": "1.8.28",
   "displayName": "HMFW",
-  "description": "HMFramework",
+  "description": "HMFramework 注意，1.8.28必须依赖hmaa插件的5.1.9版本",
   "unity": "2022.3",
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "3.1.0",
