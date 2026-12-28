@@ -1,4 +1,4 @@
-﻿using System;
+﻿﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -121,6 +121,13 @@ namespace HMFW
             if (obj == null)
             {
                 Debug.LogError($"加载Fgui包资源失败:{name + extension}");
+
+                // 通知 FGUI 图集加载失败，允许下次取图时重新加载。
+                if (item.type == PackageItemType.Atlas)
+                {
+                    item.owner.SetItemAsset(item, null, DestroyMethod.None);
+                }
+
                 return;
             }
 
@@ -196,7 +203,7 @@ namespace HMFW
 
         /// <summary>
         /// 检查这个包的所有资源是否都加载完毕的,主要是配合上面的 PkgLoadAllAssets 的接口就行判断
-        /// </summary> 
+        /// </summary>
         /// <param name="pkgNameOrPkgPath"></param>
         /// <returns></returns>
         public bool CheckPkgAllAssetsLoaded(string pkgNameOrPkgPath)
