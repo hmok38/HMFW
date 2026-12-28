@@ -1,6 +1,6 @@
 {
   "name": "com.hm.hmfw",
-  "version": "1.8.28",
+  "version": "1.8.29",
   "displayName": "HMFW",
   "description": "HMFramework 注意，1.8.28必须依赖hmaa插件的5.1.9版本",
   "unity": "2022.3",
