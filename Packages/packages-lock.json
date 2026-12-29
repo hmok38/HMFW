@@ -15,7 +15,7 @@
         "com.unity.addressables": "1.20.5",
         "com.unity.nuget.newtonsoft-json": "3.1.0"
       },
-      "hash": "91d0cb6dd1d5ed886fe055fa0b409b49cbc9413d"
+      "hash": "c3d5f324a0a43a5bd3869780c08e1fdace5e004a"
     },
     "com.hm.hmexcelconfig": {
       "version": "https://github.com/hmok38/HMExcelConfig.git?path=Assets/HMExcelConfig",
